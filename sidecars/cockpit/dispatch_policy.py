@@ -262,7 +262,7 @@ def _selection(target, policy, caps, state_path, *, read_only):
     if channel == "cli" and engine == "codex":
         selected["codex_fast"] = policy["codex_fast"]
     if channel == "invoke_subagent":
-        selected["type"] = "research" if read_only else "self"
+        selected["type"] = "self"
     return selected, None
 
 def _builtin_tails(name, policy, read_only):
@@ -271,7 +271,7 @@ def _builtin_tails(name, policy, read_only):
                    effort="", read_only=False, requires_model_check=True)
     model = {"scout": "flash", "standard": "inherit", "panel": "flash"}.get(name, "pro")
     yield dict(mode="invoke_subagent", channel="invoke_subagent", engine="agy", model=model,
-               effort="", type="research" if read_only else "self", read_only=read_only)
+               effort="", type="self", read_only=read_only)
 
 def _resolve_target(primary, name, policy, caps, state_path, *, read_only, blind=False):
     # Keep existing read-only Swarm routes for scout and non-blind panel.

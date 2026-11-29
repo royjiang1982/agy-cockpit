@@ -124,18 +124,19 @@ class DispatchPolicyTests(DispatchFixture):
         caps = dp.probe_capabilities(self.state_path)
         self.assertEqual(caps["available_engines"], [])
         all_roles = dp.resolve_all(capabilities=caps, policy_path=self.policy_path)
-        for role, expected in {
-            "scout": ("research", "flash"), "standard": ("self", "inherit"),
-            "deep": ("self", "pro"), "expert": ("self", "pro"),
-        }.items():
+        for role, model in {"scout": "flash", "standard": "inherit", "deep": "pro", "expert": "pro"}.items():
             selected = all_roles[role]
-            self.assertEqual((selected["type"], selected["model"]), expected)
+            self.assertEqual((selected["type"], selected["model"]), ("self", model))
+            self.assertIs(selected["read_only"], role == "scout")
             self.assertEqual((selected["channel"], selected["engine"], selected["effort"], selected["reason"]),
                              ("invoke_subagent", "agy", "", "primary"))
         self.assertTrue(all_roles["panel"]["blind_isolated"])
         self.assertEqual(all_roles["panel"]["channel"], "invoke_subagent")
+        self.assertIs(all_roles["panel"]["read_only"], True)
         self.assertEqual([(s["engine"], s["type"], s["model"], s["effort"], s["reason"]) for s in all_roles["panel"]["seats"]],
-                         [("agy", "research", model, "", "primary") for model in ("pro", "inherit", "flash")])
+                         [("agy", "self", model, "", "primary") for model in ("pro", "inherit", "flash")])
+        for seat in all_roles["panel"]["seats"]:
+            self.assertIs(seat["read_only"], True)
         self.assertFalse(self.policy_path.exists())
         dp_off = dict(dp.default_policy(), enabled=False)
         self.assertEqual(dp.resolve_role("scout", dp_off, caps),
@@ -173,19 +174,19 @@ class DispatchPolicyTests(DispatchFixture):
     def test_role_permissions_and_public_panel_seat(self):
         p = dict(dp.default_policy(), external_enabled=False, allow_swarm=True)
         cli = dp._target("agy", "hydrogen", "high")
-        self_target = dict(cli, channel="invoke_subagent", model="pro", effort="")
-        research = dict(self_target, model="flash")
-        swarm = dict(self_target, channel="swarm", model="Gemini 4 Pro (High)")
-        p["roles"]["scout"]["primary"] = self_target
-        p["roles"]["standard"]["primary"] = research
+        native_pro = dict(cli, channel="invoke_subagent", model="pro", effort="")
+        native_flash = dict(native_pro, model="flash")
+        swarm = dict(native_pro, channel="swarm", model="Gemini 4 Pro (High)")
+        p["roles"]["scout"]["primary"] = native_pro
+        p["roles"]["standard"]["primary"] = native_flash
         for role in ("deep", "expert"):
             p["roles"][role]["primary"] = cli.copy()
-        p["roles"]["panel"]["seats"] = [swarm, research, dict(cli, enabled=False)]
+        p["roles"]["panel"]["seats"] = [swarm, native_flash, dict(cli, enabled=False)]
         caps = {"available_engines": ["agy", "codex"]}
         dp.validate_policy(p)
         scout, standard, deep, expert, panel = dp.resolve_all(p, caps).values()
         self.assertEqual((scout["type"], scout["model"], standard["type"], standard["model"]),
-                         ("research", "pro", "self", "flash"))
+                         ("self", "pro", "self", "flash"))
         self.assertEqual([deep["channel"], expert["channel"]], ["swarm", "swarm"])
         for resolved, tier in ((deep, "Medium"), (expert, "High")):
             self.assertEqual(resolved["model"], f"Gemini 4 Neon ({tier})")
@@ -208,8 +209,8 @@ class DispatchPolicyTests(DispatchFixture):
         native = dp._target("agy", "inherit", channel="invoke_subagent")
         p["fallbacks"]["grok:grok-4.7"] = [swarm, native]
         p["fallbacks"][f"agy:{swarm['model']}"] = [native]
-        for primary, routes in ((cli, [("cli", None), ("invoke_subagent", "research"), ("invoke_subagent", "research")]),
-                                (swarm, [("invoke_subagent", "research"), ("invoke_subagent", "research")])):
+        native_routes = [("invoke_subagent", "self")] * 2
+        for primary, routes in ((cli, [("cli", None), *native_routes]), (swarm, native_routes)):
             with self.subTest(primary=primary["channel"]):
                 expert["primary"] = primary
                 resolved = dp.resolve_role("expert", p, caps, read_only=True)

@@ -53,7 +53,8 @@ class DispatchModelsTests(DispatchFixture):
                 elif action[0] == "--capabilities":
                     self.assertEqual(body["available_engines"], [])
                 else:
-                    self.assertEqual(body["type"], "research")
+                    self.assertEqual(body["type"], "self")
+                    self.assertIs(body["read_only"], True)
 
     def test_cli_read_only_and_blind_flags(self):
         p = dict(dp.default_policy(), allow_swarm=True)
@@ -61,10 +62,15 @@ class DispatchModelsTests(DispatchFixture):
         self.policy_path.write_text(json.dumps(p))
         expert = self.resolve_cli("--role", "expert", "--read-only")
         self.assertEqual(expert.returncode, 0, expert.stderr)
-        self.assertEqual(json.loads(expert.stdout)["type"], "research")
+        route = json.loads(expert.stdout)
+        self.assertEqual(route["type"], "self")
+        self.assertIs(route["read_only"], True)
         panel = self.resolve_cli("--role", "panel", "--blind", "--count", "2")
         self.assertEqual(panel.returncode, 0, panel.stderr)
-        self.assertEqual([seat["channel"] for seat in json.loads(panel.stdout)["seats"]], ["invoke_subagent"] * 2)
+        seats = json.loads(panel.stdout)["seats"]
+        self.assertEqual([(seat["channel"], seat["type"]) for seat in seats], [("invoke_subagent", "self")] * 2)
+        for seat in seats:
+            self.assertIs(seat["read_only"], True)
 
     def test_cli_rejects_misplaced_flags_and_unsupported_counts(self):
         for args, message in (

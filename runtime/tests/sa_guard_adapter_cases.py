@@ -205,6 +205,82 @@ class GuardAdapterCases:
                             self.assertEqual(result.stdout, '')
                 marker.unlink()
 
+    def test_agy_history_roster_fast_path(self):
+        finished = {
+            'title': '结束 "swarm" \\ run',
+            'members': {
+                'coordinator': {'role': 'CoOrDiNaToR', 'killed': False},
+                'worker-1': {'role': 'worker', 'killed': True},
+                'worker-2': {'killed': True},
+            },
+        }
+        pretty = json.dumps(finished, indent=2, ensure_ascii=False)
+        compact = json.dumps(finished, separators=(',', ':'))
+        active = '{"members":{"worker":{"role":"worker","killed":false}}}'
+        cases = (
+            ('multiline history', pretty, None, 'ask'),
+            ('compressed history', compact, None, 'ask'),
+            ('nested history metadata',
+             r'{"members":{"worker\"\\":{"details":[{"killed":false}],"killed":true}},"stats":-1.2e+3}',
+             None, 'ask'),
+            ('escaped policy keys and role',
+             r'{"memb\u0065rs":{"c":{"r\u006fle":"c\u004Fordinator"},"w":{"ki\u006cled":true}}}',
+             None, 'ask'),
+            ('empty members', '{"members":{}}', None, 'ask'),
+            ('mixed workers', compact.replace('"worker-2":{"killed":true}', '"worker-2":{}'), None, 'deny'),
+            ('boolean false', active, None, 'deny'),
+            ('string true', active.replace('false', '"true"'), None, 'deny'),
+            ('numeric one', active.replace('false', '1'), None, 'deny'),
+            ('missing killed', '{"members":{"worker":{"role":"worker"}}}', None, 'deny'),
+            ('nested killed', '{"members":{"worker":{"details":{"killed":true}}}}', None, 'deny'),
+            ('nested coordinator', '{"members":{"worker":{"details":[{"role":"coordinator"}]}}}', None, 'deny'),
+            ('escaped NUL in key', r'{"members":{"worker":{"killed\u0000":true}}}', None, 'deny'),
+            ('extra invalid JSON', compact + ' null', None, 'deny'),
+            ('truncated JSON', pretty[:-1], None, 'deny'),
+            ('invalid nested value', '{"members":{},"stats":[1,]}', None, 'deny'),
+            ('invalid string escape', r'{"members":{},"title":"\x23"}', None, 'deny'),
+            ('raw NUL', compact.encode() + b'\x00null', None, 'deny'),
+            ('invalid UTF-8', b'{"members":{},"title":"\xff"}', None, 'deny'),
+            ('missing members', '{"data":{"members":{}}}', None, 'deny'),
+            ('non-object members', '{"members":[]}', None, 'deny'),
+            ('non-object member', '{"members":{"worker":null}}', None, 'deny'),
+            ('duplicate members', r'{"members":{},"memb\u0065rs":{}}', None, 'deny'),
+            ('conflicting killed', '{"members":{"worker":{"killed":false,"killed":true}}}', None, 'deny'),
+            ('conflicting role', '{"members":{"worker":{"role":"worker","role":"coordinator"}}}', None, 'deny'),
+            ('empty file', '', None, 'deny'),
+            ('history followed by active roster', pretty, active, 'deny'),
+        )
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            fake = root / 'python3'
+            fake.write_text('#!/bin/sh\nexit 2\n', encoding='utf-8')
+            fake.chmod(0o700)
+            brain = root / 'brain'
+            rosters = [brain / name / '.system_generated/swarm/members.json' for name in ('history', '.active')]
+            for roster in rosters:
+                roster.parent.mkdir(parents=True)
+            env = {'PATH': f'{root}{os.pathsep}/bin:/usr/bin', 'ZOMI_SWARM_BRAIN_DIR': str(brain),
+                   'ZOMI_SUBAGENT_SESSIONS_DIR': str(root / 'unmarked')}
+            for scenario, history, second, decision in cases:
+                with self.subTest(scenario=scenario):
+                    rosters[0].write_bytes(history.encode() if isinstance(history, str) else history)
+                    if second is not None:
+                        rosters[1].write_text(second, encoding='utf-8')
+                    else:
+                        rosters[1].unlink(missing_ok=True)
+                    result = run_hook('agy', {}, False, env, real=True)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(json.loads(result.stdout)['decision'], decision)
+
+            rosters[1].unlink(missing_ok=True)
+            rosters[0].write_text(pretty, encoding='utf-8')
+            rosters[0].chmod(0)
+            if not os.access(rosters[0], os.R_OK):
+                with self.subTest(scenario='unreadable history'):
+                    result = run_hook('agy', {}, False, env, real=True)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(json.loads(result.stdout)['decision'], 'deny')
+
     def test_unreadable_payload_denied_with_marker_or_swarm_hint(self):
         with tempfile.TemporaryDirectory() as work:
             root = Path(work)

@@ -10,7 +10,7 @@ description: >-
 
 直做/必派、角色、接管开关与红线见 [常驻规则](../../rules/AGENTS.md)。前端偏视觉交互选 `standard`，复杂状态/跨模块数据流选 `deep`；需定位再拆单先用 `scout`。
 
-- 每次派单前查本地 `resolve.py`，无需 Sidecar 端口。`--all` 看 5 角色与 `reason`；`--read-only` 只配单角色，首选与兜底均只读、不走 Swarm，内置固定 `research`。降级报 `warning`，不套默认路由。
+- 每次派单前查本地 `resolve.py`，无需 Sidecar 端口。`--all` 看 5 角色与 `reason`；`--read-only` 只配单角色，首选与兜底均只读，原可写角色禁走 Swarm；内置统一 `self`。降级报 `warning`，不套默认路由。
 - `--role panel --blind` 从首选及兜底排除 Swarm；无席则 `blind_isolated=false`，报停。`--count N`（1–12，仅 panel）将首选和备选均不可用的席记入 `skipped_seats`、顺延，不足用内置只读补齐；省略则按序返回所有启用席，不可用直接落 `builtin_fallback`，空列表不补。
 - `mode=panel` 展开 `seats[]` 并发，逐席按自身 `channel`/`fallbacks`，不用外层 `channel`。按解析值执行，不猜模型或静默升贵。预检不可用/未启动失败才顺序降级；启动后失败/断线先核对 `git status`，优先原会话，禁把已写任务当新单重发。
 
@@ -37,9 +37,9 @@ effort 为空省略对应参数。Pi 仅识别受支持的 effort 后缀，显�
 
 **正文** ≤8,000 B 只读 stdout；有 `完整报告：<path>.md` 只 `read_file` 该文件一次。除上述 Pi 例外，禁为取正文或 ID 翻 `.jsonl`；仅异常/断线排障查末行。发布失败看 stderr，无可靠 ID 不猜。
 
-- `invoke_subagent`（AGY 内置）：`Model` 取解析的 `model`，只允许 `flash` / `inherit` / `pro`，禁用 `flash_lite`。
-  - 只读用 `TypeName="research"`，可并发多个 `research` 做独立席。
-  - 可写（解析为 `self`）优先用 `define_subagent(EnableWriteTools=True, EnableSubagentTools=False)` 硬禁孙代理，再以定义的类型名作为 `TypeName` 调用 `invoke_subagent`。
+- `invoke_subagent`（AGY 内置）：5 个角色均解析为 `self`。`Model` 取解析的 `model`，只允许 `flash` / `inherit` / `pro`，禁用 `flash_lite`。
+  - 优先用 `define_subagent(EnableWriteTools=True, EnableSubagentTools=False)` 保留命令执行能力、硬禁孙代理，再以定义的类型名作为 `TypeName` 调用 `invoke_subagent`，可并发多个独立席。
+  - `read_only: true` 须在任务书明禁写、改、删文件，只运行授权的只读命令。
   - 同任务用 `send_message(Recipient=<原conversationId>)` 续接，不重新派单；派出后挂 `schedule(DurationSeconds=300, TimerCondition="any")` 防漏唤醒。
 - `swarm` 仅策略显式 `allow_swarm: true`：先 `swarm(action:"models", all:true)` 核实模型；并行编辑用 `workspace:"share"`，取回产物后 `swarm(action:"kill", name:...)`。
 - 运维、调试及手挂守卫见 [README](../../README.md#runtime-operations)。
@@ -67,9 +67,8 @@ path:Lstart-Lend / 符号 / 已核实状态；必要口径
 
 ### 最小安全须知（按通道附任务书）
 
-- `invoke_subagent(research)` 快卡：纯只读，禁派生、读凭据；强只读隔离优先此通道。
-- 所有慢轨或可写任务（已挂 guard 也须附）：禁派生、Git 写（commit/push/pull/merge，建删分支/worktree）、部署及读 `.env`/凭据。仅在授权范围，先 `git status --short`，他人改动勿动并列出；缺信息/矛盾/超权/遇拒停报，不绕过。仅跑 DoD；可写任务仅因本改动局部笔误/格式/类型首错可原会话自修 ≤1 次，否则停。
-- `droid`/`pi`/`invoke_subagent(self)`/`swarm` 及未挂钩子的 `codex/grok` 无 `sa-guard` 运行时拦截；其只读仅为治理约束，非 OS 沙箱。
+- 所有任务（已挂 guard 也须附）：禁派生、Git 写（commit/push/pull/merge，建删分支/worktree）、部署及读 `.env`/凭据；只读另禁写、改、删文件。仅在授权范围，先 `git status --short`，他人改动勿动并列出；缺信息/矛盾/超权/遇拒停报，不绕过。仅跑 DoD；可写任务仅因本改动局部笔误/格式/类型首错可原会话自修 ≤1 次，否则停。
+- `invoke_subagent(self)` 及自定义子代理、`droid`/`pi`/`swarm` 和未挂钩子的 `codex/grok` 均无 `sa-guard` 运行时拦截；其只读仅为治理约束，非 OS 沙箱。
 
 ## 报告与闭环
 
