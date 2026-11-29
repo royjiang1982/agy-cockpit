@@ -11,9 +11,9 @@ description: >-
 直做/必派、角色、接管开关与红线见 [常驻规则](../../rules/AGENTS.md)。前端偏视觉交互选 `standard`，复杂状态/跨模块数据流选 `deep`；需定位再拆单先用 `scout`。
 
 - 每次派单前查本地 `resolve.py`，无需 Sidecar 端口。`--all` 看 5 角色与 `reason`；`--read-only` 只配单角色，首选与兜底（含显式 Swarm）均只读；内置统一 `self`。降级报 `warning`，不套默认路由。
-- `--role panel --blind` 允许单席 Swarm 独立执行（`swarm_execution="single"`）；多席 Swarm 按 `order` 串行（`"serial"`），逐席 add → 收取该席结论 → kill，确认回收才开下一席，不传前席结果，避免共享板串扰。盲审降级到 Swarm 也遵守该隔离规则。无席则 `blind_isolated=false`，报停。
+- `--role panel` 默认独立盲审（`--blind` 兼容保留；仅用户明确要求同板互看讨论时加 `--no-blind`）。盲审时，单席 Swarm 独立执行（`swarm_execution="single"`）；多席 Swarm 按 `order` 串行（`"serial"`），逐席 add → 收取该席结论 → kill，确认回收才开下一席，不传前席结果，避免共享板串扰。盲审降级到 Swarm 也遵守该隔离规则。无席则 `blind_isolated=false`，报停。
 - `--count N`（1–12，仅 panel）将首选和备选均不可用的席记入 `skipped_seats`、顺延，不足用内置只读补齐；省略则按序返回所有启用席，不可用直接落 `builtin_fallback`，空列表不补。
-- `mode=panel` 按每席自身 `channel` / `fallbacks` 执行，不用外层 `channel` 派单；独立席可并发，多席非盲 Swarm 并发时共享板（`shared_swarm_board`）。按解析值执行，不猜模型或静默升贵。预检不可用/未启动失败才顺序降级；启动后失败/断线先核对 `git status`，优先原会话，禁把已写任务当新单重发。
+- `mode=panel` 按每席自身 `channel` / `fallbacks` 执行，不用外层 `channel` 派单；独立席可并发，多席非盲 Swarm 须显式加 `--no-blind` 才能并发共享板（`shared_swarm_board`）。按解析值执行，不猜模型或静默升贵。预检不可用/未启动失败才顺序降级；启动后失败/断线先核对 `git status`，优先原会话，禁把已写任务当新单重发。
 
 ## 执行与结果
 

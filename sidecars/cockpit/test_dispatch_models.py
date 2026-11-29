@@ -68,12 +68,18 @@ class DispatchModelsTests(DispatchFixture):
         route = json.loads(expert.stdout)
         self.assertEqual((route["channel"], route["model"]), ("swarm", "gemini-4-neon-high"))
         self.assertIs(route["read_only"], True)
-        panel = self.resolve_cli("--role", "panel", "--blind", "--count", "2")
-        self.assertEqual(panel.returncode, 0, panel.stderr)
-        route = json.loads(panel.stdout)
-        self.assertEqual((route["blind_isolated"], route["swarm_execution"]), (True, "serial"))
-        self.assertEqual([(s["order"], s["channel"], s["read_only"]) for s in route["seats"]],
-                         [(1, "swarm", True), (2, "swarm", True)])
+        for flags, expected in (
+            ((), (True, "panel_seats", "serial")),
+            (("--blind", "--count", "2"), (True, "panel_seats", "serial")),
+            (("--no-blind",), (False, "shared_swarm_board", None)),
+        ):
+            with self.subTest(flags=flags):
+                panel = self.resolve_cli("--role", "panel", *flags)
+                self.assertEqual(panel.returncode, 0, panel.stderr)
+                route = json.loads(panel.stdout)
+                self.assertEqual((route["blind_isolated"], route["reason"], route.get("swarm_execution")), expected)
+                self.assertEqual([(s["order"], s["channel"], s["read_only"]) for s in route["seats"]],
+                                 [(1, "swarm", True), (2, "swarm", True)])
 
     def test_cli_rejects_misplaced_flags_and_unsupported_counts(self):
         for args, message in (
@@ -81,6 +87,8 @@ class DispatchModelsTests(DispatchFixture):
             (("--capabilities", "--read-only"), "--read-only can only be used with --role"),
             (("--all", "--blind"), "--blind can only be used with --role panel"),
             (("--role", "expert", "--blind"), "--blind can only be used with --role panel"),
+            (("--role", "scout", "--no-blind"), "--no-blind can only be used with --role panel"),
+            (("--role", "panel", "--blind", "--no-blind"), "not allowed with argument --blind"),
             (("--role", "scout", "--count", "1"), "--count can only be used with --role panel"),
             (("--role", "panel", "--count", "0"), "--count must be an integer from 1 to 12"),
             (("--role", "panel", "--count", "13"), "--count must be an integer from 1 to 12"),

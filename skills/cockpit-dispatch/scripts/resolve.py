@@ -21,12 +21,16 @@ def main(argv=None):
     parser.add_argument("--state-path", type=Path)
     parser.add_argument("--count", type=int, help=f"panel seat count (1–{dispatch_policy.MAX_PANEL_COUNT})")
     parser.add_argument("--read-only", action="store_true", help="require a read-only role route")
-    parser.add_argument("--blind", action="store_true", help="require blind-isolated panel execution (serialize multiple Swarm seats)")
+    isolation = parser.add_mutually_exclusive_group()
+    isolation.add_argument("--blind", action="store_true", help="keep panel seats isolated (default; --role panel only)")
+    isolation.add_argument("--no-blind", action="store_true", help="allow panel Swarm seats to share a board (--role panel only)")
     args = parser.parse_args(argv)
     if args.read_only and args.role is None:
         parser.error("--read-only can only be used with --role")
     if args.blind and args.role != "panel":
         parser.error("--blind can only be used with --role panel")
+    if args.no_blind and args.role != "panel":
+        parser.error("--no-blind can only be used with --role panel")
     if args.count is not None:
         if args.role != "panel":
             parser.error("--count can only be used with --role panel")
@@ -38,7 +42,7 @@ def main(argv=None):
         result = dispatch_policy.resolve_all(policy_path=args.policy_path, state_path=args.state_path)
     else:
         result = dispatch_policy.resolve_role(args.role, policy_path=args.policy_path, state_path=args.state_path,
-                                              count=args.count, read_only=args.read_only, blind=args.blind)
+                                              count=args.count, read_only=args.read_only, blind=not args.no_blind)
     print(json.dumps(result, ensure_ascii=False, allow_nan=False, separators=(",", ":")))
     return 0
 

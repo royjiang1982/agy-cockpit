@@ -233,6 +233,13 @@ class DispatchPolicyTests(DispatchFixture):
         single = (True, "single_swarm_seat", "single")
         serial = (True, "serial_swarm_kill", "serial")
         shared = (False, "shared_swarm_board", None)
+        for source, route in (
+            ("resolve_role", dp.resolve_role("panel", p, caps, state_path=self.state_path)),
+            ("resolve_all", dp.resolve_all(p, caps, state_path=self.state_path)["panel"]),
+        ):
+            with self.subTest(source=source):
+                self.assertEqual((route["blind_isolated"], route["swarm_execution"]), (True, "serial"))
+
         for blind, count, swarm_meta, reason, execution in (
             (True, 1, [], "panel_seats", None),
             (True, 2, [single], "panel_seats", None),

@@ -346,7 +346,7 @@ def _degraded_route(read_only, warning):
 def degraded_all(warning):
     return {role: _degraded_route(read_only, warning) for role, read_only in ROLE_READ_ONLY.items()}
 
-def resolve_role(role, policy=None, capabilities=None, *, policy_path=None, state_path=None, count=None, read_only=False, blind=False):
+def resolve_role(role, policy=None, capabilities=None, *, policy_path=None, state_path=None, count=None, read_only=False, blind=True):
     if role not in ROLE_READ_ONLY:
         raise ValueError("unknown dispatch role")
     effective_ro = bool(ROLE_READ_ONLY[role] or read_only)
