@@ -41,6 +41,11 @@
     .map((seat, rawIndex) => ({ seat, rawIndex }))
     .filter(({ seat }) => seat && seat.enabled !== false);
   const enabledSeats = p => seatEntries(p).map(x => x.seat);
+  const hasSwarmTarget = p => [
+    ...ROLES.map(([role]) => p.roles[role].primary),
+    ...enabledSeats(p),
+    ...Object.values(p.fallbacks || {}).flat(),
+  ].some(target => target?.channel === 'swarm' && target.enabled !== false);
 
   function setMsg(text, tone = '', autoClear = false) {
     clearTimeout(msgTimer);
@@ -279,6 +284,7 @@
     try {
       while (pendingSave && !conflicted) {
         pendingSave = false;
+        draft.allow_swarm = hasSwarmTarget(draft);
         const snapshot = structuredClone(draft);
         snapshot.revision = saved.policy.revision;
         const post = () => api(endpoint, {

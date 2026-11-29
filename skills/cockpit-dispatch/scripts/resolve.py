@@ -21,7 +21,7 @@ def main(argv=None):
     parser.add_argument("--state-path", type=Path)
     parser.add_argument("--count", type=int, help=f"panel seat count (1–{dispatch_policy.MAX_PANEL_COUNT})")
     parser.add_argument("--read-only", action="store_true", help="require a read-only role route")
-    parser.add_argument("--blind", action="store_true", help="exclude Swarm from panel seats and fallbacks")
+    parser.add_argument("--blind", action="store_true", help="require blind-isolated panel execution (serialize multiple Swarm seats)")
     args = parser.parse_args(argv)
     if args.read_only and args.role is None:
         parser.error("--read-only can only be used with --role")

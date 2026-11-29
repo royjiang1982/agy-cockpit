@@ -10,9 +10,10 @@ description: >-
 
 直做/必派、角色、接管开关与红线见 [常驻规则](../../rules/AGENTS.md)。前端偏视觉交互选 `standard`，复杂状态/跨模块数据流选 `deep`；需定位再拆单先用 `scout`。
 
-- 每次派单前查本地 `resolve.py`，无需 Sidecar 端口。`--all` 看 5 角色与 `reason`；`--read-only` 只配单角色，首选与兜底均只读，原可写角色禁走 Swarm；内置统一 `self`。降级报 `warning`，不套默认路由。
-- `--role panel --blind` 从首选及兜底排除 Swarm；无席则 `blind_isolated=false`，报停。`--count N`（1–12，仅 panel）将首选和备选均不可用的席记入 `skipped_seats`、顺延，不足用内置只读补齐；省略则按序返回所有启用席，不可用直接落 `builtin_fallback`，空列表不补。
-- `mode=panel` 展开 `seats[]` 并发，逐席按自身 `channel`/`fallbacks`，不用外层 `channel`。按解析值执行，不猜模型或静默升贵。预检不可用/未启动失败才顺序降级；启动后失败/断线先核对 `git status`，优先原会话，禁把已写任务当新单重发。
+- 每次派单前查本地 `resolve.py`，无需 Sidecar 端口。`--all` 看 5 角色与 `reason`；`--read-only` 只配单角色，首选与兜底（含显式 Swarm）均只读；内置统一 `self`。降级报 `warning`，不套默认路由。
+- `--role panel --blind` 允许单席 Swarm 独立执行（`swarm_execution="single"`）；多席 Swarm 按 `order` 串行（`"serial"`），逐席 add → 收取该席结论 → kill，确认回收才开下一席，不传前席结果，避免共享板串扰。盲审降级到 Swarm 也遵守该隔离规则。无席则 `blind_isolated=false`，报停。
+- `--count N`（1–12，仅 panel）将首选和备选均不可用的席记入 `skipped_seats`、顺延，不足用内置只读补齐；省略则按序返回所有启用席，不可用直接落 `builtin_fallback`，空列表不补。
+- `mode=panel` 按每席自身 `channel` / `fallbacks` 执行，不用外层 `channel` 派单；独立席可并发，多席非盲 Swarm 并发时共享板（`shared_swarm_board`）。按解析值执行，不猜模型或静默升贵。预检不可用/未启动失败才顺序降级；启动后失败/断线先核对 `git status`，优先原会话，禁把已写任务当新单重发。
 
 ## 执行与结果
 
@@ -41,7 +42,7 @@ effort 为空省略对应参数。Pi 仅识别受支持的 effort 后缀，显�
   - 优先用 `define_subagent(EnableWriteTools=True, EnableSubagentTools=False)` 保留命令执行能力、硬禁孙代理，再以定义的类型名作为 `TypeName` 调用 `invoke_subagent`，可并发多个独立席。
   - `read_only: true` 须在任务书明禁写、改、删文件，只运行授权的只读命令。
   - 同任务用 `send_message(Recipient=<原conversationId>)` 续接，不重新派单；派出后挂 `schedule(DurationSeconds=300, TimerCondition="any")` 防漏唤醒。
-- `swarm` 仅策略显式 `allow_swarm: true`：先 `swarm(action:"models", all:true)` 核实模型；并行编辑用 `workspace:"share"`，取回产物后 `swarm(action:"kill", name:...)`。
+- `resolve.py` 返回 `channel:"swarm"` 即授权主代理调用 Swarm：先 `swarm(action:"models", all:true)` 核实精确模型 ID，再 `swarm(action:"add", ...)`；`read_only: true` 须在任务书明禁写、改、删文件。取回结论后立即 `swarm(action:"kill", name:...)`；多任务默认串行，确认上一任务的 worker 全部回收后再开下一任务。非盲并行编辑用 `workspace:"share"`。
 - 运维、调试及手挂守卫见 [README](../../README.md#runtime-operations)。
 
 ## 任务书 Schema

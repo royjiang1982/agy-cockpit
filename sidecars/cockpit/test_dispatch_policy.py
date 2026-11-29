@@ -171,86 +171,88 @@ class DispatchPolicyTests(DispatchFixture):
             self.assertEqual([seat["order"] for seat in route["skipped_seats"]], skipped)
             self.assertTrue(all(seat["reason"] == "builtin_fallback" for seat in route["seats"][1:]))
 
-    def test_role_permissions_and_public_panel_seat(self):
+    def test_allow_swarm_does_not_add_implicit_fallbacks_to_other_roles(self):
         p = dict(dp.default_policy(), external_enabled=False, allow_swarm=True)
-        cli = dp._target("agy", "hydrogen", "high")
-        native_pro = dict(cli, channel="invoke_subagent", model="pro", effort="")
-        native_flash = dict(native_pro, model="flash")
-        swarm = dict(native_pro, channel="swarm", model="Gemini 4 Pro (High)")
-        p["roles"]["scout"]["primary"] = native_pro
-        p["roles"]["standard"]["primary"] = native_flash
-        for role in ("deep", "expert"):
-            p["roles"][role]["primary"] = cli.copy()
-        p["roles"]["panel"]["seats"] = [swarm, native_flash, dict(cli, enabled=False)]
-        caps = {"available_engines": ["agy", "codex"]}
+        p["roles"]["panel"]["seats"] = [dp._target("agy", "neon", "medium", channel="swarm")]
         dp.validate_policy(p)
-        scout, standard, deep, expert, panel = dp.resolve_all(p, caps).values()
-        self.assertEqual((scout["type"], scout["model"], standard["type"], standard["model"]),
-                         ("self", "pro", "self", "flash"))
-        self.assertEqual([deep["channel"], expert["channel"]], ["swarm", "swarm"])
-        for resolved, tier in ((deep, "Medium"), (expert, "High")):
-            self.assertEqual(resolved["model"], f"Gemini 4 Neon ({tier})")
-            self.assertTrue(resolved["requires_model_check"])
-            tail = resolved["fallbacks"][-1]
-            self.assertEqual((tail["channel"], tail["type"], tail["model"]), ("invoke_subagent", "self", "pro"))
-        self.assertEqual(len(panel["seats"]), 2)
-        self.assertFalse(panel["blind_isolated"])
-        self.assertEqual(panel["seats"][0]["blind_reason"], "shared_swarm_board")
-        self.assertTrue(panel["seats"][1]["blind_isolated"])
+        for role in ("deep", "expert"):
+            p["roles"][role]["primary"] = dp._target("agy", "hydrogen", "high")
+        routes = dp.resolve_all(p, {"available_engines": ["agy"]}, state_path=self.state_path)
+        for role in ("deep", "expert"):
+            route = routes[role]
+            self.assertEqual((route["channel"], route["type"], route["model"], route["reason"]),
+                             ("invoke_subagent", "self", "pro", "builtin_fallback"))
+            self.assertEqual(route["fallbacks"], [])
+        seat, = routes["panel"]["seats"]
+        self.assertEqual((seat["channel"], seat["model"], seat["read_only"]), ("swarm", "gemini-4-neon-medium", True))
         p["allow_swarm"] = False
-        self.assertTrue(dp.resolve_role("panel", p, caps)["blind_isolated"])
+        routes = dp.resolve_role("panel", p, {"available_engines": []}, state_path=self.state_path)
+        self.assertEqual(routes["seats"][0]["skipped"][0]["reason"], "swarm_disabled")
+        blind = dp.resolve_role("panel", p, {"available_engines": []}, count=1, blind=True)
+        self.assertEqual(blind["skipped_seats"][0]["skipped"], routes["seats"][0]["skipped"])
+        self.assertEqual(blind["seats"][0]["reason"], "builtin_fallback")
 
-    def test_read_only_expert_rejects_swarm_and_keeps_entire_chain_read_only(self):
+    def test_read_only_expert_uses_explicit_swarm_and_keeps_entire_chain_read_only(self):
         p = dict(dp.default_policy(), allow_swarm=True)
         caps = {"available_engines": ["grok"]}
         expert = p["roles"]["expert"]
-        swarm = dp._target("agy", "Gemini 4 Neon (High)", channel="swarm")
+        swarm = dp._target("agy", "neon", "xhigh", channel="swarm")
+        exact_swarm = dp._target("agy", "Gemini 4 Neon (High)", channel="swarm")
         cli = dp._target("grok", "grok-4.7", "high")
         native = dp._target("agy", "inherit", channel="invoke_subagent")
-        p["fallbacks"]["grok:grok-4.7"] = [swarm, native]
+        p["fallbacks"]["grok:grok-4.7"] = [exact_swarm, native]
         p["fallbacks"][f"agy:{swarm['model']}"] = [native]
+        self.state_path.write_text(json.dumps({"dynamic_models": {"1": ["Gemini 4.5 Neon"]}}))
         native_routes = [("invoke_subagent", "self")] * 2
-        for primary, routes in ((cli, [("cli", None), *native_routes]), (swarm, native_routes)):
+        for primary, prefix, model, effort in (
+            (cli, [("cli", None)], "Gemini 4 Neon (High)", ""),
+            (swarm, [], "gemini-4.5-neon-xhigh", "xhigh"),
+        ):
             with self.subTest(primary=primary["channel"]):
                 expert["primary"] = primary
-                resolved = dp.resolve_role("expert", p, caps, read_only=True)
+                resolved = dp.resolve_role("expert", p, caps, state_path=self.state_path, read_only=True)
                 chain = [resolved, *resolved["fallbacks"]]
                 self.assertTrue(all(item["read_only"] for item in chain))
-                self.assertEqual([(item["channel"], item.get("type")) for item in chain], routes)
-                self.assertEqual(resolved["skipped"], [
-                    dict(channel="swarm", engine="agy", model=swarm["model"], reason="read_only_requires_isolated")
-                ])
+                self.assertEqual([(item["channel"], item.get("type")) for item in chain],
+                                 [*prefix, ("swarm", None), *native_routes])
+                selected = chain[len(prefix)]
+                self.assertEqual((selected["model"], selected["effort"]), (model, effort))
+                self.assertIs(selected["requires_model_check"], True)
+                self.assertEqual(resolved["skipped"], [])
 
-    def test_blind_panel_excludes_swarm_primaries_and_fallbacks(self):
+    def test_panel_isolation_depends_on_selected_swarm_count(self):
         p = dict(dp.default_policy(), allow_swarm=True)
         panel = p["roles"]["panel"]
-        swarm = dp._target("agy", "Gemini 4 Neon (High)", channel="swarm")
-        panel["seats"] = [swarm, dp._target("agy", "inherit", channel="invoke_subagent")]
+        swarm = dp._target("agy", "neon", "high", channel="swarm")
+        panel["seats"] = [dp._target("agy", "inherit", channel="invoke_subagent"),
+                          dict(swarm, enabled=False), swarm, dp._target("grok", "grok")]
         p["fallbacks"]["agy:inherit"] = [swarm]
+        p["fallbacks"]["grok:grok"] = [dp._target("agy", "opus", "max", channel="swarm")]
         caps = {"available_engines": []}
-        ordinary = dp.resolve_role("panel", p, caps)
-        self.assertEqual(ordinary["seats"][0]["channel"], "swarm")
-        self.assertEqual(ordinary["seats"][1]["fallbacks"][0]["channel"], "swarm")
-        blind_skip = dict(channel="swarm", engine="agy", model=swarm["model"], reason="blind_requires_isolated")
-        for count in (None, 2):
-            with self.subTest(count=count):
-                result = dp.resolve_role("panel", p, caps, blind=True, count=count)
-                self.assertTrue(result["blind_isolated"])
-                self.assertEqual(len(result["seats"]), 2)
-                for seat in result["seats"]:
-                    self.assertTrue(seat["blind_isolated"])
-                    self.assertTrue(all(item["channel"] != "swarm" for item in [seat, *seat["fallbacks"]]))
-                self.assertEqual([seat for seat in result["seats"] if seat["model"] == "inherit"][0]["skipped"],
-                                 [blind_skip])
-                if count is None:
-                    self.assertEqual(result["seats"][0]["skipped"], [blind_skip])
-                else:
-                    self.assertEqual(result["skipped_seats"][0]["reason"], "blind_requires_isolated")
-                    self.assertEqual(result["seats"][-1]["reason"], "builtin_fallback")
+        concurrent = (True, "independent_concurrent_call", None)
+        single = (True, "single_swarm_seat", "single")
+        serial = (True, "serial_swarm_kill", "serial")
+        shared = (False, "shared_swarm_board", None)
+        for blind, count, swarm_meta, reason, execution in (
+            (True, 1, [], "panel_seats", None),
+            (True, 2, [single], "panel_seats", None),
+            (False, 2, [single], "panel_seats", None),
+            (True, 3, [serial, serial], "panel_seats", "serial"),
+            (False, None, [shared, shared], "shared_swarm_board", None),
+        ):
+            with self.subTest(blind=blind, count=count):
+                result = dp.resolve_role("panel", p, caps, state_path=self.state_path, blind=blind, count=count)
+                self.assertEqual((result["blind_isolated"], result["reason"], result.get("swarm_execution")),
+                                 (reason == "panel_seats", reason, execution))
+                self.assertEqual([(s["blind_isolated"], s["blind_reason"], s.get("swarm_execution"))
+                                  for s in result["seats"]], [concurrent, *swarm_meta])
+                self.assertEqual([s["channel"] for s in result["seats"]], ["invoke_subagent"] + ["swarm"] * len(swarm_meta))
+                self.assertEqual(result["seats"][0]["fallbacks"][0]["channel"], "swarm")
+                self.assertEqual([s["order"] for s in result["seats"]], list(range(1, len(swarm_meta) + 2)))
         panel["seats"] = []
         empty = dp.resolve_role("panel", p, caps, blind=True)
         self.assertEqual(empty["seats"], [])
-        self.assertFalse(empty["blind_isolated"])
+        self.assertEqual((empty["blind_isolated"], empty["reason"]), (False, "no_enabled_seats"))
 
     def test_codex_fallback_inherits_source_effort_even_when_primary_is_unavailable(self):
         p = dp.default_policy()

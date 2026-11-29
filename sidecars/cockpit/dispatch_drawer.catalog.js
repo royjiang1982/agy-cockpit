@@ -1,14 +1,14 @@
 (() => {
   'use strict';
 
-  const PRIMARY_ENGINES = ['native', 'agy', 'codex', 'grok'];
+  const PRIMARY_ENGINES = ['native', 'swarm', 'agy', 'codex', 'grok'];
   const ENG = {
     native: { label: 'AGY 内置', brand: 'native' },
+    swarm: { label: 'AGY Swarm', brand: 'swarm' },
     agy: { label: 'AGY ACP', brand: 'agy' },
     codex: { label: 'Codex', brand: 'codex' },
     grok: { label: 'Grok', brand: 'grok' },
     droid: { label: 'Droid', brand: 'droid' },
-    swarm: { label: 'Swarm', brand: 'swarm' },
   };
   const EFF = { '': '', low: '低', medium: '中', high: '高', xhigh: '极高', max: 'Max', ultra: 'Ultra', same: '同档' };
   const SKIP_WHY = { quota_low: '配额低', cli_unavailable: '未装', external_disabled: 'CLI已关', swarm_disabled: 'Swarm已关' };
@@ -22,21 +22,23 @@
   const fam = (id, label, efforts, re, brand, group) => ({
     id, label, efforts, re, ...(brand ? { brand } : {}), ...(group ? { group } : {}),
   });
+  const AGY_MODELS = [
+    fam('hydrogen', 'Hydrogen', E4, /^hydrogen$|^gemini-[\d.]+-hydrogen(?:-[a-z]+)?$/, 'agy', 'Gemini'),
+    fam('neon', 'Neon', E4, /^neon$|^gemini-[\d.]+-neon(?:-[a-z]+)?$/, 'agy', 'Gemini'),
+    fam('argon', 'Argon', E3, /^argon$|^gemini-[\d.]+-argon(?:-[a-z]+)?$/, 'agy', 'Gemini'),
+    fam('carbon', 'Carbon', E3, /^carbon$|^gemini-[\d.]+-carbon(?:-[a-z]+)?$/, 'agy', 'Gemini'),
+    fam('flash', 'Flash', E3, /^flash$|^gemini-[\d.]+-flash(?:-[a-z]+)?$/, 'agy', 'Gemini'),
+    fam('opus', 'Opus', E4M, /^opus$|^claude-opus-[\d.-]+(?:-[a-z]+)?$/, 'claude', 'Claude'),
+    fam('sonnet', 'Sonnet', E4M, /^sonnet$|^claude-sonnet-[\d.-]+(?:-[a-z]+)?$/, 'claude', 'Claude'),
+  ];
   const CATALOG = {
     native: [
       fam('flash', 'Flash', [], /^flash$/),
       fam('inherit', '跟随主模型', [], /^inherit$/),
       fam('pro', 'Pro', [], /^pro$/),
     ],
-    agy: [
-      fam('hydrogen', 'Hydrogen', E4, /^hydrogen$|^gemini-[\d.]+-hydrogen(?:-[a-z]+)?$/, 'agy', 'Gemini'),
-      fam('neon', 'Neon', E4, /^neon$|^gemini-[\d.]+-neon(?:-[a-z]+)?$/, 'agy', 'Gemini'),
-      fam('argon', 'Argon', E3, /^argon$|^gemini-[\d.]+-argon(?:-[a-z]+)?$/, 'agy', 'Gemini'),
-      fam('carbon', 'Carbon', E3, /^carbon$|^gemini-[\d.]+-carbon(?:-[a-z]+)?$/, 'agy', 'Gemini'),
-      fam('flash', 'Flash', E3, /^flash$|^gemini-[\d.]+-flash(?:-[a-z]+)?$/, 'agy', 'Gemini'),
-      fam('opus', 'Opus', E4M, /^opus$|^claude-opus-[\d.-]+(?:-[a-z]+)?$/, 'claude', 'Claude'),
-      fam('sonnet', 'Sonnet', E4M, /^sonnet$|^claude-sonnet-[\d.-]+(?:-[a-z]+)?$/, 'claude', 'Claude'),
-    ],
+    agy: AGY_MODELS,
+    swarm: AGY_MODELS,
     codex: [
       fam('sol', 'Sol', E6, /^sol$|^gpt-[\d.]+-sol$/),
       fam('astra', 'Astra', E6, /^astra$|^gpt-[\d.]+-astra$/),
@@ -79,7 +81,7 @@
     const eff = spec.efforts.includes(effort)
       ? effort
       : (spec.efforts.includes('high') ? 'high' : (spec.efforts[spec.efforts.length - 1] || ''));
-    return t(ek, spec.id, eff, 'cli', extra);
+    return ek === 'swarm' ? t('agy', spec.id, eff, 'swarm', extra) : t(ek, spec.id, eff, 'cli', extra);
   };
   const droidFallbackFor = primary => {
     const id = findSpec(primary.engine, primary.model)?.id || String(primary.model || '').toLowerCase();
@@ -152,8 +154,9 @@
       || (ek === 'droid' ? (findSpec('codex', x.model) || findSpec('agy', x.model) || findSpec('grok', x.model)) : null);
     const lbl = spec ? spec.label : String(x.model || '');
     const eff = EFF[effortOf(x)];
-    const brand = ek === 'droid' ? 'droid' : (spec?.brand || (ek === 'agy' && /claude|opus|sonnet/i.test(x.model || '') ? 'claude' : em.brand));
-    return { eng: em.label, short: lbl, text: eff && ek !== 'native' && ek !== 'swarm' ? `${lbl} · ${eff}` : lbl, brand };
+    const brand = ek === 'droid' || ek === 'swarm' ? em.brand
+      : (spec?.brand || (ek === 'agy' && /claude|opus|sonnet/i.test(x.model || '') ? 'claude' : em.brand));
+    return { eng: em.label, short: lbl, text: eff && ek !== 'native' ? `${lbl} · ${eff}` : lbl, brand };
   }
 
   function renderTargetEditor(p, target, { availableEngines, onChange, onOptCommit }) {
@@ -161,7 +164,7 @@
     const spec = findSpec(ek, target.model) || { id: target.model, label: fmtTarget(target).short, efforts: target.effort ? E4 : [] };
     const curEffRaw = effortOf(target), card = el('div', { className: 'ds-card' });
 
-    const available = k => k === 'native' || availableEngines.includes(k);
+    const available = k => k === 'native' || k === 'swarm' || availableEngines.includes(k);
     const engKeys = PRIMARY_ENGINES.filter(e => available(e) || e === ek);
     if (!engKeys.includes(ek)) engKeys.unshift(ek);
     card.append(el('div', { className: 'ds-block' }, el('div', { className: 'ds-block-lbl' }, '引擎'),

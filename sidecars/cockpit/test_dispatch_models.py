@@ -58,19 +58,22 @@ class DispatchModelsTests(DispatchFixture):
 
     def test_cli_read_only_and_blind_flags(self):
         p = dict(dp.default_policy(), allow_swarm=True)
-        p["roles"]["panel"]["seats"] = [dp._target("agy", "Gemini 4 Neon (High)", channel="swarm")]
+        neon = dp._target("agy", "neon", "high", channel="swarm")
+        opus = dp._target("agy", "opus", "max", channel="swarm")
+        p["roles"]["expert"]["primary"] = neon
+        p["roles"]["panel"]["seats"] = [neon, opus]
         self.policy_path.write_text(json.dumps(p))
         expert = self.resolve_cli("--role", "expert", "--read-only")
         self.assertEqual(expert.returncode, 0, expert.stderr)
         route = json.loads(expert.stdout)
-        self.assertEqual(route["type"], "self")
+        self.assertEqual((route["channel"], route["model"]), ("swarm", "gemini-4-neon-high"))
         self.assertIs(route["read_only"], True)
         panel = self.resolve_cli("--role", "panel", "--blind", "--count", "2")
         self.assertEqual(panel.returncode, 0, panel.stderr)
-        seats = json.loads(panel.stdout)["seats"]
-        self.assertEqual([(seat["channel"], seat["type"]) for seat in seats], [("invoke_subagent", "self")] * 2)
-        for seat in seats:
-            self.assertIs(seat["read_only"], True)
+        route = json.loads(panel.stdout)
+        self.assertEqual((route["blind_isolated"], route["swarm_execution"]), (True, "serial"))
+        self.assertEqual([(s["order"], s["channel"], s["read_only"]) for s in route["seats"]],
+                         [(1, "swarm", True), (2, "swarm", True)])
 
     def test_cli_rejects_misplaced_flags_and_unsupported_counts(self):
         for args, message in (

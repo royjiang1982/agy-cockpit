@@ -292,7 +292,7 @@ class DispatchAPITests(DispatchFixture):
                      "/api/dispatch-unknown", "/api/dispatch-policy;variant"):
             self.assertEqual(self.request("GET", path)[0], 404, path)
 
-    def test_dispatch_drawer_serves_real_assets_and_valid_javascript(self):
+    def test_dispatch_drawer_serves_real_assets(self):
         assets = Path(__file__).resolve().parent
         with patch.object(dispatch_api, "_STATIC_DIR", assets):
             for path in ("/static/server.py", "/static/../server.py"):
@@ -304,18 +304,15 @@ class DispatchAPITests(DispatchFixture):
                 self.assertEqual(status, 200, name)
                 self.assertEqual(content_type, mime + "; charset=utf-8")
                 self.assertEqual(body, (assets / name).read_bytes())
-        for js in ("dispatch_drawer.catalog.js", "dispatch_drawer.js"):
-            result = subprocess.run(
-                ["node", "--check", str(assets / js)], cwd=self.root,
-                env=dict(os.environ, NODE_OPTIONS=""), capture_output=True, text=True, timeout=10,
-            )
-            self.assertEqual(result.returncode, 0, result.stderr)
 
-    def test_drawer_switches_agy_channels_and_saves_native_seat_without_droid(self):
+    def test_drawer_switches_agy_channels_and_saves_swarm_only_when_configured(self):
         assets = Path(__file__).resolve().parent
         policy = dispatch_policy.default_policy()
         # An ACP Flash seat must not consume the native Flash slot in the add-seat pool.
         policy["roles"]["panel"]["seats"][-1] = dict(channel="cli", engine="agy", model="flash", effort="high", enabled=True)
+        swarm = dispatch_policy._target("agy", "neon", "high", channel="swarm", enabled=False)
+        policy["roles"]["panel"]["seats"].append(swarm)
+        policy["fallbacks"]["agy:flash"] = [swarm]
         script = r"""
 const assert = require('node:assert/strict');
 const { join } = require('node:path');
@@ -356,9 +353,9 @@ const click = (text, prefix = false) => {
   assert.ok(match, `missing button: ${text}`);
   match.click();
 };
+const chips = () => nodes(body).filter(k => /^ds-chip(?: |$)/.test(k.className)).map(k => k.textContent);
 const assertNative = () => {
-  assert.deepEqual(nodes(body).filter(k => k.className?.startsWith('ds-chip ') || k.className === 'ds-chip')
-    .map(k => k.textContent), ['AGY 内置', 'AGY ACP', 'Flash', '跟随主模型', 'Pro']);
+  assert.deepEqual(chips(), ['AGY 内置', 'AGY Swarm', 'AGY ACP', 'Flash', '跟随主模型', 'Pro']);
   assert.doesNotMatch(body.textContent, /推理档位|回退到 Droid|flash[_ ]?lite|风险/i);
 };
 (async () => {
@@ -367,9 +364,21 @@ const assertNative = () => {
   click('AGY ACP'); await drain();
   assert.deepEqual(posts.at(-1).roles.scout.primary, { channel: 'cli', engine: 'agy', model: 'hydrogen', effort: 'high' });
   assert.match(body.textContent, /推理档位.*回退到 Droid/s);
-  assert.doesNotMatch(body.textContent, /flash[_ ]?lite|风险|未装/i);
+  const acpModels = chips().slice(3);
+  click('AGY Swarm'); await drain();
+  assert.deepEqual(chips().slice(3), acpModels);
+  assert.doesNotMatch(body.textContent, /回退到 Droid|Codex Fast|flash[_ ]?lite|风险|未装/i);
   assert.ok(!nodes(body).some(k => k.role === 'alert' && !k.hidden));
+  click('Opus'); await drain();
+  click('Max'); await drain();
+  assert.equal(posts.at(-1).allow_swarm, true);
+  assert.deepEqual(posts.at(-1).roles.scout.primary, { channel: 'swarm', engine: 'agy', model: 'opus', effort: 'max' });
+  click('✕');
+  const row = nodes(body).find(k => k.className === 'ds-row' && k.textContent.includes('AGY SwarmOpus · Max'));
+  assert.ok(row && nodes(row).some(k => k['data-b'] === 'swarm'));
+  row.click();
   click('AGY 内置'); await drain(); assertNative();
+  assert.equal(posts.at(-1).allow_swarm, false);
   click('跟随主模型'); await drain();
   assert.deepEqual(posts.at(-1).roles.scout.primary, { channel: 'invoke_subagent', engine: 'agy', model: 'inherit', effort: '' });
   click('✕'); click('多方会审', true); click('+ 添加席位'); assertNative();
@@ -377,7 +386,10 @@ const assertNative = () => {
   click('保存'); await drain();
   assert.deepEqual(posts.at(-1).roles.panel.seats.at(-1),
     { channel: 'invoke_subagent', engine: 'agy', model: 'flash', effort: '', enabled: true });
-  assert.equal(posts.length, 4);
+  click('AGY 内置Flash'); click('AGY Swarm'); await drain();
+  assert.equal(posts.at(-1).allow_swarm, true);
+  click('移除此席位'); await drain();
+  assert.equal(posts.at(-1).allow_swarm, false);
   assert.deepEqual(posts.at(-1).fallbacks, posts[0].fallbacks);
 })().catch(err => { console.error(err); process.exitCode = 1; });
 """

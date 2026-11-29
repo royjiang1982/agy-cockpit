@@ -255,28 +255,26 @@ def _selection(target, policy, caps, state_path, *, read_only):
         cutoff = policy["quota_fallback"]
         if cutoff["enabled"] and quota.get("fresh") and quota["pct"] <= cutoff["threshold_pct"]:
             return None, "quota_low"
-    elif channel == "swarm" and not policy["allow_swarm"]:
-        return None, "swarm_disabled"
+    elif channel == "swarm":
+        if not policy["allow_swarm"]:
+            return None, "swarm_disabled"
+        model = dispatch_models.resolve_model_id("agy", raw_model, effort, agy_state_path=state_path, allow_codex_rpc=False)
     selected = dict(target, model=model, mode=channel, read_only=read_only)
     selected.pop("enabled", None)
     if channel == "cli" and engine == "codex":
         selected["codex_fast"] = policy["codex_fast"]
     if channel == "invoke_subagent":
         selected["type"] = "self"
+    elif channel == "swarm":
+        selected["requires_model_check"] = True
     return selected, None
 
-def _builtin_tails(name, policy, read_only):
-    if not read_only and name in ("deep", "expert") and policy["allow_swarm"]:
-        yield dict(mode="swarm", channel="swarm", engine="agy", model=f"Gemini 4 Neon ({'Medium' if name == 'deep' else 'High'})",
-                   effort="", read_only=False, requires_model_check=True)
+def _builtin_tail(name, read_only):
     model = {"scout": "flash", "standard": "inherit", "panel": "flash"}.get(name, "pro")
-    yield dict(mode="invoke_subagent", channel="invoke_subagent", engine="agy", model=model,
-               effort="", type="self", read_only=read_only)
+    return dict(mode="invoke_subagent", channel="invoke_subagent", engine="agy", model=model,
+                effort="", type="self", read_only=read_only, reason="builtin_fallback")
 
-def _resolve_target(primary, name, policy, caps, state_path, *, read_only, blind=False):
-    # Keep existing read-only Swarm routes for scout and non-blind panel.
-    swarm_skip = ("blind_requires_isolated" if blind else
-                  "read_only_requires_isolated" if read_only and not ROLE_READ_ONLY[name] else None)
+def _resolve_target(primary, name, policy, caps, state_path, *, read_only):
     effort = "" if primary["effort"] == "same" else primary["effort"]
     engine, raw_model = primary["engine"], primary["model"]
     resolved_model = raw_model
@@ -290,30 +288,34 @@ def _resolve_target(primary, name, policy, caps, state_path, *, read_only, blind
     available, skipped = [], []
     for i, target in enumerate([primary, *chain]):
         candidate = dict(target, effort=inherited_effort) if target["effort"] == "same" else target
-        result, why = ((None, swarm_skip) if swarm_skip and target["channel"] == "swarm" else
-                       _selection(candidate, policy, caps, state_path, read_only=read_only))
+        result, why = _selection(candidate, policy, caps, state_path, read_only=read_only)
         if result is None:
             skipped.append(dict(channel=target["channel"], engine=target["engine"], model=target["model"], reason=why))
         elif not any(all(prior[k] == result[k] for k in ("channel", "engine", "model", "effort")) for prior in available):
             available.append(dict(result, reason="primary" if i == 0 else "fallback"))
-    for tail in _builtin_tails(name, policy, read_only):
-        if not any(all(prior[k] == tail[k] for k in ("channel", "engine", "model", "effort")) for prior in available):
-            available.append(dict(tail, reason="builtin_fallback"))
+    tail = _builtin_tail(name, read_only)
+    if not any(all(prior[k] == tail[k] for k in ("channel", "engine", "model", "effort")) for prior in available):
+        available.append(tail)
     selected, *fallbacks = available
     return dict(selected, fallbacks=fallbacks, skipped=skipped)
 
-def _panel_seat_meta(seat, order):
-    seat["order"], seat["blind_isolated"] = order, seat["channel"] in ("cli", "invoke_subagent")
-    seat["blind_reason"] = "independent_concurrent_call" if seat["blind_isolated"] else "shared_swarm_board"
-    return seat
+def _panel_seat_meta(seat, swarm_count, *, blind):
+    if seat["channel"] != "swarm":
+        seat.update(blind_isolated=True, blind_reason="independent_concurrent_call")
+    elif swarm_count == 1:
+        seat.update(blind_isolated=True, blind_reason="single_swarm_seat", swarm_execution="single")
+    elif blind:
+        seat.update(blind_isolated=True, blind_reason="serial_swarm_kill", swarm_execution="serial")
+    else:
+        seat.update(blind_isolated=False, blind_reason="shared_swarm_board")
 
 def _resolve_panel(config, policy, caps, count, state_path, *, read_only, blind):
     enabled = [seat for seat in config["seats"] if seat.get("enabled", True)]
     seats, skipped = [], []
     for i, seat in enumerate(enabled, 1):
-        res = _resolve_target(seat, "panel", policy, caps, state_path, read_only=read_only, blind=blind)
+        res = _resolve_target(seat, "panel", policy, caps, state_path, read_only=read_only)
         if count is None or res["reason"] in ("primary", "fallback"):
-            seats.append(_panel_seat_meta(res, i))
+            seats.append(dict(res, order=i))
             if len(seats) == count:
                 break
         else:
@@ -323,12 +325,18 @@ def _resolve_panel(config, policy, caps, count, state_path, *, read_only, blind)
                 skipped[-1]["skipped"] = res["skipped"]
     next_order = max((row["order"] for row in (*seats, *skipped)), default=0) + 1
     for i in range(next_order, next_order + (count or 0) - len(seats)):
-        tail = next(_builtin_tails("panel", policy, read_only))
-        seats.append(_panel_seat_meta(dict(tail, reason="builtin_fallback", fallbacks=[], skipped=[]), i))
+        tail = _builtin_tail("panel", read_only)
+        seats.append(dict(tail, order=i, fallbacks=[], skipped=[]))
+    swarm_count = sum(seat["channel"] == "swarm" for seat in seats)
+    shared_swarm = swarm_count >= 2 and not blind
+    for seat in seats:
+        _panel_seat_meta(seat, swarm_count, blind=blind)
     channels = {seat["channel"] for seat in seats}
     out = dict(mode="panel", channel=next(iter(channels)) if len(channels) == 1 else "panel", read_only=True, seats=seats,
-               blind_isolated=bool(seats) and all(s["blind_isolated"] for s in seats),
-               reason=("shared_swarm_board" if "swarm" in channels else "panel_seats" if seats else "no_enabled_seats"))
+               blind_isolated=bool(seats) and not shared_swarm,
+               reason=("shared_swarm_board" if shared_swarm else "panel_seats" if seats else "no_enabled_seats"))
+    if blind and swarm_count >= 2:
+        out["swarm_execution"] = "serial"
     return dict(out, skipped_seats=skipped) if skipped else out
 
 def _degraded_route(read_only, warning):
