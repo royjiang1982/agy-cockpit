@@ -41,7 +41,7 @@ def _trim(text: str) -> str:
     return re.sub(r"^[\W_]+|[\W_]+$", "", text)
 
 
-def clamp_task_label(text: str, max_chars: int = 10) -> str:
+def clamp_task_label(text: str, max_chars: int = 16) -> str:
     """Use integer twentieths: ASCII costs 11 units, a CJK character costs 20."""
     text = re.sub(r"\[([^\[\]]+)\]\([^)]+\)", r"\1", text.strip())
     text = re.sub(r"^(?:\s*(?:[-+*>]|\d+[.)])\s+)+", "", text)
@@ -126,12 +126,15 @@ _BOILERPLATE = re.compile(
 )
 
 
-def _goal_label(prompt: str, allow_plain: bool = False) -> str:
+def _first_line(prompt: str) -> str:
+    return next((line for line in prompt.splitlines() if line.strip()), "")
+
+
+def _goal_label(prompt: str) -> str:
     head = _DISPATCH_HEADER.match(prompt)
-    goal = _section(prompt, "goal", "目标") or _inline(prompt, "问题")
-    if not goal and (head or allow_plain):
-        body = prompt[head.end():] if head else prompt
-        goal = next((line for line in body.splitlines() if line.strip()), "")
+    goal = _section(prompt, "goal", "目标") or _inline(prompt, "问题", "目标")
+    if not goal and head:
+        goal = _first_line(prompt[head.end():])
     if not goal:
         return ""
     while _PARENS.search(goal):
@@ -152,6 +155,11 @@ def _goal_label(prompt: str, allow_plain: bool = False) -> str:
     goal = re.sub(r"(?<=[\u3400-\u9fff])\s+|\s+(?=[\u3400-\u9fff])", "", goal)
     label = clamp_task_label(goal)
     return label if label.casefold() not in _ACTION_ONLY else ""
+
+
+def extract_prompt_title(prompt: str) -> str:
+    """Return a label only for a prompt with a structured title or goal."""
+    return _explicit_title(prompt) or _goal_label(prompt)
 
 
 def _clean_stem(stem: str) -> str:
@@ -180,7 +188,13 @@ def extract_cli_task_label(cmd: str, args: dict, prog: str, stem: str = "", cat_
 
 
 def format_native_label(role: str, prompt: str = "") -> str:
+    if title := extract_prompt_title(prompt):
+        return title
     role = clamp_task_label(role)
-    if prompt and (not role or role.casefold() in _GENERIC_ROLES):
-        return _explicit_title(prompt) or _goal_label(prompt, allow_plain=True) or role or "subagent"
+    if role and role.casefold() not in _GENERIC_ROLES:
+        return role
+    line = _first_line(prompt).lstrip()
+    if not (re.match(r"#{2,6}\s", line) or _DISPATCH_HEADER.match(line)
+            or _inline(line, "任务名", "title", "问题", "目标")):
+        role = clamp_task_label(line) or role
     return role or "subagent"

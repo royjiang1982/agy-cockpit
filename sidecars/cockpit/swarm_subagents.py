@@ -14,10 +14,12 @@ import time
 
 from cockpit_io import connect_readonly, parse_iso_ts
 from cost_schema import ACTIVE_STEP_STATUSES, ASK_QUESTION_STEP_STATUSES, ask_question_step, clock_groups
+from subagent_labels import extract_prompt_title
 
 _RELATIVE_DIR = Path(".system_generated/swarm")
 _MEMBER_ID = re.compile(r"[a-zA-Z0-9_-]{1,128}")
 _MENTION = re.compile(r"(?<![a-zA-Z0-9_@-])@([a-zA-Z0-9_-]+)")
+_LEADING_MENTIONS = re.compile(r"^\s*(?:@[a-zA-Z0-9_-]+[\s,，、:：]*)+")
 _SCAN_TTL = 3.0
 _ROSTER_ACTIVE_SEC = 300
 _SCAN_LOCK = threading.Lock()
@@ -70,7 +72,7 @@ def _board_timestamp(raw):
 
 
 def _board_prompts(path):
-    touched = {}
+    touched, titles = {}, {}
     board_mtime = 0.0
     try:
         with path.open("rb") as stream:
@@ -86,15 +88,20 @@ def _board_prompts(path):
                 if not stamp:
                     continue
                 author, body = row.get("agent"), row.get("text")
-                names = set(_MENTION.findall(body)) if isinstance(body, str) else set()
-                if isinstance(author, str):
+                author = author.lower() if isinstance(author, str) else ""
+                names = {name.lower() for name in _MENTION.findall(body)} if isinstance(body, str) else set()
+                if author:
+                    lead = _LEADING_MENTIONS.match(body) if isinstance(body, str) else None
+                    assignees = {m.lower() for m in _MENTION.findall(lead[0])} if lead else names
+                    targets = assignees - {author} - titles.keys()
+                    if targets and (title := extract_prompt_title(_LEADING_MENTIONS.sub("", body))):
+                        titles.update(dict.fromkeys(targets, title))
                     names.add(author)
                 for name in names:
-                    key = name.lower()
-                    touched[key] = max(touched.get(key, 0.0), stamp)
+                    touched[name] = max(touched.get(name, 0.0), stamp)
     except OSError:
         pass
-    return touched, board_mtime
+    return touched, titles, board_mtime
 
 
 def discover_swarm_stubs(conv_id, app_dirs):
@@ -104,17 +111,22 @@ def discover_swarm_stubs(conv_id, app_dirs):
         workers = list(_workers(conv_id, members))
         if not workers:
             continue
-        prompts, board_stamp = _board_prompts(folder / "board.jsonl")
+        prompts, titles, board_stamp = _board_prompts(folder / "board.jsonl")
         activity = max(stamp, board_stamp)
         for name, cid, member in workers:
-            mentions[cid] = max(mentions.get(cid, 0.0), prompts.get(name.lower(), 0.0), prompts.get("all", 0.0))
+            key = name.lower()
+            mentions[cid] = max(mentions.get(cid, 0.0), prompts.get(key, 0.0), prompts.get("all", 0.0))
             if cid in found:
                 found[cid]["swarm_activity_ts"] = max(found[cid]["swarm_activity_ts"], activity)
                 continue
             role = member.get("role") if isinstance(member.get("role"), str) else ""
             model = member.get("model") if isinstance(member.get("model"), str) else ""
             killed = member.get("killed") is True
-            found[cid] = dict(id=cid, agent="swarm", label=f"{name} ({role})" if role else name,
+            title = titles.get(key)
+            label = f"{name} ({role})" if role else name
+            if title:
+                label = title if key in _MEMBER_ID.findall(title.lower()) else f"{title} ({name})"
+            found[cid] = dict(id=cid, agent="swarm", label=label, has_swarm_task_title=bool(title),
                               model_hint=model, killed=killed, step_ts=stamp, is_swarm=True,
                               swarm_role=role, swarm_activity_ts=activity, step_status=1, has_done_marker=killed)
     return [dict(stub, prompt_ts=mentions[cid] or stub["step_ts"]) for cid, stub in found.items()]
@@ -124,6 +136,8 @@ def merge_swarm_stub(found, stub):
     if stub["id"] in found:
         found[stub["id"]].update({key: stub[key] for key in
                                   ("is_swarm", "killed", "swarm_role", "prompt_ts", "swarm_activity_ts")})
+        if stub.get("has_swarm_task_title"):
+            found[stub["id"]]["label"] = stub["label"]
     else:
         found[stub["id"]] = stub
 

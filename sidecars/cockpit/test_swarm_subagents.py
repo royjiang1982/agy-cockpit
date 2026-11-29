@@ -113,6 +113,19 @@ class SwarmSubagentsTests(unittest.TestCase):
         self.assertEqual([it["status"] for it in items], ["killed", "running"])
         self.assertEqual(summary["running_count"], 1)
 
+    def test_board_assignments_name_workers_from_first_structured_prompt(self):
+        self.write_members(alice={"role": "reviewer", "conversation_id": WORKER},
+                           bob={"conversation_id": OTHER})
+        self.append("Alice", "@alice\n## Title\nSelf report", NOW + 1)
+        self.append("boss", "reply, @ALICE", NOW + 2)
+        self.append("boss", "@helper, @ALICE: ## Title\nRoute review\n## Goal\nCheck @BOB routes", NOW + 3)
+        self.append("boss", "## Goal\nVerify Bob's routes.\n\nFor @BOB", NOW + 4)
+        self.append("boss", "@alice\n## Title\nLater task", NOW + 5)
+        self.append("boss", "reply, @ALICE", NOW + 6)
+        _, items = subagents.collect_subagents(PARENT)
+        self.assertEqual({it["id"]: it["label"] for it in items},
+                         {WORKER: "Route review (alice)", OTHER: "Verify Bob's routes"})
+
     def test_board_and_roster_changes_invalidate_stub_cache(self):
         self.create_db(PARENT)
         self.write_members(alice={"conversation_id": WORKER})
@@ -161,6 +174,9 @@ class SwarmSubagentsTests(unittest.TestCase):
         summary, items = subagents.collect_subagents(PARENT)
         self.assertEqual([item["status"] for item in items], ["killed"])
         self.assertEqual(summary["running_count"], 0)
+        self.append("boss", "@alice\n## Title\nRoute review", NOW + 2)
+        existing, = subagent_discovery.discover_subagent_stubs(PARENT)
+        self.assertEqual((existing["agent"], existing["label"]), ("builtin", "Route review (alice)"))
 
     def test_roster_only_member_expires_and_board_mtime_reactivates_it(self):
         self.create_db(PARENT)

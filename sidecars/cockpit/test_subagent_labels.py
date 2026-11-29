@@ -11,7 +11,7 @@ from uuid import uuid4
 import subagent_commands
 import subagent_discovery
 import subagents
-from subagent_labels import clamp_task_label, dispatch_paths, extract_cli_task_label, format_native_label
+from subagent_labels import clamp_task_label, dispatch_paths, extract_cli_task_label, extract_prompt_title, format_native_label
 from test_orchestrator_recognition import _build_db, _field_bytes
 
 
@@ -26,13 +26,14 @@ def _tool_payload(tool, **args):
 class SubagentLabelTests(unittest.TestCase):
     def assertLabel(self, actual, expected):
         self.assertEqual(actual, expected)
-        self.assertLessEqual(sum(11 if ch.isascii() else 20 for ch in actual), 200)
+        self.assertLessEqual(sum(11 if ch.isascii() else 20 for ch in actual), 320)
 
     def test_clamp_cleans_markdown_and_drops_partial_words_and_punctuation(self):
         self.assertLabel(clamp_task_label("  ## **修复接口**！！ "), "修复接口")
-        self.assertLabel(clamp_task_label("一二三四五六七八九十十一"), "一二三四五六七八九十")
+        self.assertLabel(clamp_task_label("一二三四五六七八九十甲乙丙丁戊己庚"), "一二三四五六七八九十甲乙丙丁戊己")
         self.assertLabel(clamp_task_label("修复接口、 LongIdentifierTooManyLetters"), "修复接口")
-        self.assertLabel(clamp_task_label("repair config and route behavior"), "repair config")
+        self.assertLabel(clamp_task_label("repair config and route behavior"), "repair config and route")
+        self.assertLabel(clamp_task_label("repair configuration and synchronization"), "repair configuration")
         self.assertEqual(clamp_task_label("检查接口连接", max_chars=4), "检查接口")
 
     def test_explicit_title_overrides_stem_and_goal(self):
@@ -67,12 +68,34 @@ class SubagentLabelTests(unittest.TestCase):
         self.assertLabel(_cli_label(cat_stem="规则脚本评审"), "规则脚本评审")
         self.assertLabel(_cli_label(), "codex-cli")
 
-    def test_generic_native_role_uses_prompt_but_specific_role_is_preserved(self):
-        self.assertLabel(format_native_label("research", "## 目标\n排查缓存统计偏差。"), "排查缓存统计偏差")
-        self.assertLabel(format_native_label("self", "## Title\n名称优化"), "名称优化")
-        self.assertLabel(format_native_label("subagent", "查找面板入口。"), "查找面板入口")
-        self.assertLabel(format_native_label("**Review**", "## Title\n路由评审"), "Review")
-        self.assertLabel(format_native_label("subagent"), "subagent")
+    def test_extract_prompt_title_requires_structure(self):
+        cases = (
+            ("## Goal\n检查路由\n\n## Title\n路由评审", "路由评审"),
+            ("## 标题\n名称优化", "名称优化"),
+            ("任务名：配置审查", "配置审查"),
+            ("Title: Review routes", "Review routes"),
+            ("## Goal\nReview routes. List findings.", "Review routes"),
+            ("## 目标\n排查缓存统计偏差。", "排查缓存统计偏差"),
+            ("- **问题**：排查失败路径。保持只读。", "排查失败路径"),
+            ("目标: 检查路由配置。列出证据。", "检查路由配置"),
+            ("【被派出子代理任务书】\n修复接口。补单测。", "修复接口"),
+            ("查找面板入口。", ""),
+        )
+        for prompt, expected in cases:
+            with self.subTest(prompt=prompt):
+                self.assertLabel(extract_prompt_title(prompt), expected)
+
+    def test_native_label_prefers_structured_prompt_then_specific_role_then_plain_prompt(self):
+        self.assertLabel(format_native_label("**Review**", "## Title\n路由评审"), "路由评审")
+        self.assertLabel(format_native_label("Review", "## 目标\n排查缓存统计偏差。"), "排查缓存统计偏差")
+        for role in ("Projection Drift Investigator", "Read-only Codebase Explorer"):
+            with self.subTest(role=role):
+                self.assertLabel(format_native_label(role, "查找面板入口。"), role)
+        for role in ("subagent", "self", "research", ""):
+            with self.subTest(role=role):
+                self.assertLabel(format_native_label(role, "\n查找面板入口。\n汇报结果"), "查找面板入口")
+                self.assertLabel(format_native_label(role), role or "subagent")
+        self.assertLabel(format_native_label("research", "## Goal\n修复"), "research")
 
     def test_sa_run_matches_quoted_paths_and_optional_separator(self):
         for command, path in (
