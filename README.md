@@ -29,14 +29,14 @@
 ## Key Features
 
 - **Real-Time Metrics Dashboard**: Tracks context window utilization, prompt cache hit rate, decode speed (TPS), time-to-first-token (TTFT), per-turn trends, model cost breakdown, subagent consumption, and live quota rings.
-- **5-Role Subagent Orchestration**: Ships with the `cockpit-dispatch` skill and a zero-port local policy resolver (`resolve.py`) that routes tasks across 5 general-purpose roles with automatic fallback chains:
+- **5-Role Subagent Orchestration**: Ships with the `cockpit-dispatch` skill and a zero-port local policy resolver (`resolve.py`) that routes tasks across 5 general-purpose roles with **AGY Built-in** (`invoke_subagent`: `flash` / `inherit` / `pro`, unified `self` type), **AGY Swarm** (exact AGY models with automatic `allow_swarm` sync), **AGY ACP** (`sa-agy`), and external CLIs (**Codex**, **Droid**, **Grok**, **Pi**). Defaults use **AGY Built-in** (`scout: Flash`, `standard`/`deep`/`expert: Inherit`):
   - `scout` (read-only fast research)
   - `standard` (UI, visual & content tasks)
   - `deep` (backend logic, architecture & data pipelines)
   - `expert` (debugging, security/billing audit & acceptance)
-  - `panel` (read-only multi-seat blind review)
-- **Self-Contained Resident Runtime**: Bundles `sa-subagentd` (Unix socket daemon) and engine wrappers (`sa-agy`, `sa-codex`, `sa-droid`, `sa-grok`, `sa-pi`) plus `sa-run.sh` for persistent connection reuse and multi-turn session resume.
-- **Native PreToolUse Safety Guard**: Automatically registers `hooks.json` (`sa-guard.sh agy`) to block recursive subagent spawning and high-risk shell/git commands inside subagent sessions.
+  - `panel` (read-only multi-seat review, **blind-isolated by default**: single Swarm seat runs independently, multiple Swarm seats serialize via `add → kill` for zero cross-seat leakage; pass `--no-blind` for shared-board discussion)
+- **Self-Contained Resident Runtime**: Bundles `sa-subagentd` (Unix socket daemon) and engine wrappers (`sa-codex`, `sa-droid`, `sa-grok`, `sa-pi`, plus `sa-agy` when **AGY ACP** is explicitly selected) along with `sa-run.sh` for persistent connection reuse and multi-turn session resume.
+- **Native PreToolUse Safety Guard**: Automatically registers `hooks.json` (`sa-guard.sh agy`) to block recursive subagent spawning and high-risk shell/git commands inside subagent sessions, with a zero-Python fast path when no active subagent markers or live Swarm workers exist.
 
 ## Repository Layout
 
