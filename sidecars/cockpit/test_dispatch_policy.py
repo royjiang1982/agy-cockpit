@@ -124,7 +124,7 @@ class DispatchPolicyTests(DispatchFixture):
         caps = dp.probe_capabilities(self.state_path)
         self.assertEqual(caps["available_engines"], [])
         all_roles = dp.resolve_all(capabilities=caps, policy_path=self.policy_path)
-        for role, model in {"scout": "flash", "standard": "inherit", "deep": "pro", "expert": "pro"}.items():
+        for role, model in {"scout": "flash", "standard": "inherit", "deep": "inherit", "expert": "inherit"}.items():
             selected = all_roles[role]
             self.assertEqual((selected["type"], selected["model"]), ("self", model))
             self.assertIs(selected["read_only"], role == "scout")

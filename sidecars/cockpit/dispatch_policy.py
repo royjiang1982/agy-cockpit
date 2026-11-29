@@ -49,7 +49,7 @@ def _target(engine, model, effort="", channel="cli", **extras):
     return dict(channel=channel, engine=engine, model=model, effort=effort, **extras)
 
 def default_policy():
-    primaries = {"scout": "flash", "standard": "inherit", "deep": "pro", "expert": "pro"}
+    primaries = {"scout": "flash", "standard": "inherit", "deep": "inherit", "expert": "inherit"}
     roles = {name: dict(read_only=ROLE_READ_ONLY[name], primary=_target("agy", model, channel="invoke_subagent"))
              for name, model in primaries.items()}
     roles["panel"] = dict(read_only=True, seats=[
