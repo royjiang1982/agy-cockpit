@@ -166,7 +166,7 @@ def run_subagent_client(
     conn.sendall((json.dumps(req, ensure_ascii=False) + "\n").encode("utf-8"))
 
     with conn, CliOutput(log_file or os.environ.get("SA_RAW_LOG")) as output:
-        final_sid, effective_agent, switched_engine = session_id, agent, False
+        final_sid, effective_agent = session_id, agent
         final_result = {"status": "ERROR", "error": "常驻守护进程连接意外断开"}
         try:
             with conn.makefile("r", encoding="utf-8", errors="replace") as rf:
@@ -180,14 +180,9 @@ def run_subagent_client(
                         evt = frame.get("event")
                         evt = evt if isinstance(evt, dict) else frame
                         output.emit(evt)
-                        if evt.get("event") == "quota_fallback" or evt.get("type") == "quota_fallback":
-                            effective_agent, final_sid, switched_engine = evt.get("to_agent") or effective_agent, "", True
-                    elif ftype == "error":
-                        final_result = {"status": "ERROR", "error": frame.get("error", "预检失败")}
-                        output.emit(frame)
                     elif ftype == "result":
                         effective_agent = frame.get("agent") or effective_agent
-                        final_sid = (frame.get("conversation_id") or "") if switched_engine or effective_agent != agent else (frame.get("conversation_id") or final_sid)
+                        final_sid = frame.get("conversation_id") or final_sid
                         final_result = frame.get("result") or final_result
                         break
         finally:

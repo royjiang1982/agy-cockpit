@@ -11,7 +11,7 @@
     droid: { label: 'Droid', brand: 'droid' },
   };
   const EFF = { '': '', low: '低', medium: '中', high: '高', xhigh: '极高', max: 'Max', ultra: 'Ultra', same: '同档' };
-  const SKIP_WHY = { quota_low: '配额低', cli_unavailable: '未装', external_disabled: 'CLI已关', swarm_disabled: 'Swarm已关' };
+  const SKIP_WHY = { cli_unavailable: '未装', external_disabled: 'CLI已关', swarm_disabled: 'Swarm已关' };
   const ROLES = [['scout', '快搜侦察'], ['standard', '视觉任务'], ['deep', '逻辑任务'], ['expert', '专家验收']];
   const E3 = ['low', 'medium', 'high'];
   const E4 = ['low', 'medium', 'high', 'xhigh'];
@@ -221,44 +221,17 @@
     return card;
   }
 
-  function renderDroidCard(p, target, { enabled, activeEntry, onToggle, onOptCommit }) {
+  function renderDroidCard(target, { enabled, activeEntry, onToggle }) {
     const fbCb = el('input', { type: 'checkbox', className: 'ds-switch', checked: enabled, 'aria-label': '回退到 Droid' });
     fbCb.addEventListener('change', () => onToggle(fbCb.checked));
     const baseFb = activeEntry || droidFallbackFor(target);
     const fbPreview = { ...baseFb, effort: baseFb.effort === 'same' ? effortOf(target) : effortOf(baseFb) };
-    const card = el('div', { className: 'ds-card' },
+    return el('div', { className: 'ds-card' },
       el('label', { className: 'ds-item ds-item-click' },
         el('div', { className: 'ds-row-col' },
           el('span', { className: 'ds-lbl' }, '回退到 Droid'),
           el('span', { className: 'ds-fb-sub' }, `→ Droid ${fmtTarget(fbPreview).text}`)),
         fbCb));
-    if (enabled) {
-      const qOn = p.quota_fallback.enabled, pct = p.quota_fallback.threshold_pct;
-      const thrVal = el('span', {}, `≤${pct}%`);
-      const minus = el('button', { type: 'button', disabled: !qOn || pct <= 0, 'aria-label': '降低阈值' }, '−');
-      const plus = el('button', { type: 'button', disabled: !qOn || pct >= 50, 'aria-label': '提高阈值' }, '+');
-      const stepBox = el('div', { className: qOn ? 'ds-step' : 'ds-step is-off' }, minus, thrVal, plus);
-      const syncStep = () => {
-        const on = p.quota_fallback.enabled, cur = p.quota_fallback.threshold_pct;
-        thrVal.textContent = `≤${cur}%`;
-        stepBox.className = on ? 'ds-step' : 'ds-step is-off';
-        minus.disabled = !on || cur <= 0;
-        plus.disabled = !on || cur >= 50;
-      };
-      const nudge = d => {
-        const next = Math.min(50, Math.max(0, p.quota_fallback.threshold_pct + d));
-        if (next === p.quota_fallback.threshold_pct) return;
-        p.quota_fallback.threshold_pct = next; syncStep(); onOptCommit();
-      };
-      minus.addEventListener('click', () => nudge(-5));
-      plus.addEventListener('click', () => nudge(5));
-      const qCb = el('input', { type: 'checkbox', className: 'ds-switch', checked: qOn, 'aria-label': '低配额自动回退到 Droid' });
-      qCb.addEventListener('change', () => { p.quota_fallback.enabled = qCb.checked; syncStep(); onOptCommit(); });
-      card.append(el('div', { className: 'ds-item' },
-        el('span', { className: 'ds-lbl-sub' }, '低配额自动回退'),
-        el('div', { className: 'ds-thr-wrap' }, stepBox, qCb)));
-    }
-    return card;
   }
 
   window.__COCKPIT_DISPATCH_CATALOG__ = {

@@ -10,8 +10,6 @@ from unittest.mock import patch
 import dispatch_models as dm
 import dispatch_policy as dp
 
-NOW = 1_700_000_000
-
 
 class DispatchFixture(unittest.TestCase):
     def setUp(self):
@@ -67,12 +65,22 @@ class DispatchPolicyTests(DispatchFixture):
                 with self.assertRaises(ValueError):
                     dp.validate_policy(p)
 
+    def test_legacy_policy_is_normalized_on_read_and_migrated_on_save(self):
+        policy = dict(dp.default_policy(), revision=3, codex_fast=False)
+        legacy = dict(policy, quota_fallback=dict(enabled=True, threshold_pct=5))
+        raw = json.dumps(legacy)
+        self.policy_path.write_text(raw)
+        self.assertEqual(dp.load_policy(self.policy_path),
+                         dict(policy=policy, exists=True, degraded=False, read_only_warning=None))
+        self.assertEqual(self.policy_path.read_text(), raw)
+        saved = dp.save_policy(legacy, expected_revision=3, policy_path=self.policy_path)
+        self.assertEqual(saved, dict(policy, revision=4))
+        self.assertEqual(json.loads(self.policy_path.read_text()), saved)
+
     def test_schema_is_an_allowlist_at_every_level(self):
         for location, key, value in [
             ((), "command", "echo anything"), ((), "enabled", 1), ((), "revision", True),
-            ((), "schema_version", True), (("quota_fallback",), "threshold_pct", 3.5),
-            (("quota_fallback",), "threshold_pct", True), (("quota_fallback",), "threshold_pct", 51),
-            (("quota_fallback",), "threshold_pct", -1), (("roles",), "other", {}),
+            ((), "schema_version", True), (("roles",), "other", {}),
             (("roles", "expert"), "command_template", "literal"), (("roles", "panel"), "seats", {}),
             (("roles", "scout", "primary"), "path", "/tmp/anything"),
             (("roles", "scout", "primary"), "engine", "custom"),
@@ -121,7 +129,7 @@ class DispatchPolicyTests(DispatchFixture):
             probe.assert_not_called()
 
     def test_missing_policy_uses_native_primaries_without_cli(self):
-        caps = dp.probe_capabilities(self.state_path)
+        caps = dp.probe_capabilities()
         self.assertEqual(caps["available_engines"], [])
         all_roles = dp.resolve_all(capabilities=caps, policy_path=self.policy_path)
         for role, model in {"scout": "flash", "standard": "inherit", "deep": "inherit", "expert": "inherit"}.items():
@@ -270,71 +278,26 @@ class DispatchPolicyTests(DispatchFixture):
                 self.assertEqual((resolved["engine"], resolved["effort"], resolved["reason"]),
                                  ("droid", expected, "fallback"))
 
-    def test_fresh_quota_only_and_enabled_fallback_order(self):
-        p = dp.default_policy()
-        p["roles"]["deep"]["primary"] = dp._target("codex", "gpt-6.2-sol", "high")
-        p["fallbacks"]["codex:gpt-6.2-sol"] = [
-            dp._target("droid", "first", "same", enabled=False),
-            dp._target("droid", "gpt-6.2-sol", "same", enabled=True),
-        ]
-        recently = NOW - 2
-        for stamp, reset, stale, expected, fresh in (
-            (recently, NOW + 60, False, "droid", True), (NOW - 300, NOW + 60, False, "droid", True),
-            (recently, None, False, "codex", False), (recently, 0, False, "codex", False),
-            (recently, -1, False, "codex", False), (recently, NOW, False, "codex", False),
-            (recently, NOW + 60, True, "codex", False), (NOW - 301, NOW + 60, False, "codex", False),
-            (NOW + 3, NOW + 60, False, "codex", False), (None, NOW + 60, False, "codex", False),
-        ):
-            with self.subTest(stamp=stamp, reset=reset, stale=stale):
-                sample = dict(rem_frac=.05, observed_at=stamp, stale=stale)
-                if reset is not None:
-                    sample["reset_ts"] = reset
-                self.state_path.write_text(json.dumps({"quota_cache": {
-                    "codex-5h": sample,
-                    "codex-weekly": dict(observed_at=recently, pct=99, reset_ts=NOW + 60, limit_id="other"),
-                }}))
-                binaries = {exe: exe for exe in ("sa-codex", "codex", "sa-droid", "droid")}
-                with patch.object(dp.shutil, "which", side_effect=binaries.get):
-                    caps = dp.probe_capabilities(self.state_path, now=NOW)
-                self.assertEqual(caps["quota"]["codex"]["fresh"], fresh)
-                self.assertIsNone(caps["quota"]["pi"]["pct"])
-                resolved = dp.resolve_role("deep", p, caps)
-                self.assertEqual((resolved["engine"], resolved["effort"]), (expected, "high"))
-        p["quota_fallback"]["enabled"] = False
-        caps["quota"]["codex"] = {"fresh": True, "pct": 0}
-        self.assertEqual(dp.resolve_role("deep", p, caps)["engine"], "codex")
-        p["external_enabled"] = False
-        self.assertEqual(dp.resolve_role("deep", p, caps)["channel"], "invoke_subagent")
-
-    def test_quota_uses_the_relevant_agy_family_and_does_not_invent_pct(self):
-        self.state_path.write_text(json.dumps({"quota_cache": {
-            "gemini-5h": dict(rem_frac=.8, observed_at=NOW, reset_ts=NOW + 60),
-            "3p-5h": dict(rem_frac=0, observed_at=NOW, reset_ts=NOW + 60),
-            "droid-5h": dict(observed_at=NOW, reset_ts=NOW + 60),
-        }}))
-        with patch.object(dp.shutil, "which", return_value="available"):
-            caps = dp.probe_capabilities(self.state_path, now=NOW)
-        self.assertTrue(caps["quota"]["agy"]["fresh"])
-        self.assertEqual(caps["quota"]["agy"]["pct"], 0)
-        p = dp.default_policy()
-        p["fallbacks"] = {}  # Isolate AGY quota-family checks from Droid fallback chains.
-        p["roles"]["scout"]["primary"] = primary = dp._target("agy", "hydrogen")
-        names = {
-            "gemini": ("gemini-4-orchestrator", "Neon High", "argon", "Carbon (Medium)", "hydrogen", "Flash"),
-            "3p": ("claude-4", "Opus High", "Sonnet", "Haiku"),
-            None: ("unknown-model", "provider/notclaude"),
-        }
-        for depleted in ("3p", "gemini"):
-            for family, models in names.items():
-                for model in models:
-                    with self.subTest(model=model, depleted=depleted):
-                        primary["model"] = model
-                        resolved = dp.resolve_role("scout", p, caps)
-                        self.assertEqual(resolved["channel"], "invoke_subagent" if family == depleted else "cli")
-            families = caps["agy_quota"]
-            families["gemini"], families["3p"] = families["3p"], families["gemini"]
-        self.assertIsNone(caps["quota"]["droid"]["pct"])
-        self.assertFalse(caps["quota"]["droid"]["fresh"])
+    def test_routing_ignores_quota_but_preserves_ordered_enabled_fallbacks(self):
+        depleted = dict(pct=0, fresh=True)
+        for engine, model in (("agy", "opus"), ("codex", "sol")):
+            with self.subTest(engine=engine):
+                p = dp.default_policy()
+                p["roles"]["deep"]["primary"] = dp._target(engine, model, "high")
+                p["fallbacks"][f"{engine}:{model}"] = [
+                    dp._target("droid", "disabled", "same", enabled=False),
+                    dp._target("droid", "first", "same", enabled=True),
+                    dp._target("droid", "second", "low", enabled=True),
+                ]
+                caps = dict(available_engines=[engine, "droid"], quota={"codex": depleted}, agy_quota={"3p": depleted})
+                route = dp.resolve_role("deep", p, caps)
+                self.assertEqual((route["engine"], route["reason"]), (engine, "primary"))
+                route = dp.resolve_role("deep", p, dict(caps, available_engines=["droid"]))
+                self.assertEqual((route["engine"], route["model"], route["effort"], route["reason"]),
+                                 ("droid", "first", "high", "fallback"))
+                self.assertEqual(route["fallbacks"][0]["model"], "second")
+                self.assertEqual([item["reason"] for item in route["skipped"]],
+                                 ["cli_unavailable", "candidate_disabled"])
 
     def test_wrapper_requires_executable_cli_and_is_not_discovered_with_empty_path(self):
         wrappers = self.root / "wrapper-bin"
@@ -354,14 +317,14 @@ class DispatchPolicyTests(DispatchFixture):
                     os.environ, {"PATH": str(path), "SA_RUNTIME_BIN": str(wrappers)}
                 ):
                     cli.unlink(missing_ok=True)
-                    self.assertEqual(dp.probe_capabilities(self.state_path)["available_engines"], [])
+                    self.assertEqual(dp.probe_capabilities()["available_engines"], [])
                     cli.touch()
                     cli.chmod(0o644)
-                    self.assertEqual(dp.probe_capabilities(self.state_path)["available_engines"], [])
+                    self.assertEqual(dp.probe_capabilities()["available_engines"], [])
                     cli.chmod(0o755)
-                    self.assertEqual(dp.probe_capabilities(self.state_path)["available_engines"], ["codex"])
+                    self.assertEqual(dp.probe_capabilities()["available_engines"], ["codex"])
             with patch.dict(os.environ, {"PATH": "", "SA_RUNTIME_BIN": str(wrappers)}):
-                self.assertEqual(dp.probe_capabilities(self.state_path)["available_engines"], [])
+                self.assertEqual(dp.probe_capabilities()["available_engines"], [])
 
 
     def test_panel_ordered_count_skips_unavailable_seats_and_backfills(self):

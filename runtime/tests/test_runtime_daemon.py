@@ -25,7 +25,6 @@ def test_daemon_eof_cancels_acp():
         cancel_signal = tmp / "cancel.sock"
         script = write_rpc_server(tmp, "fake_acp.py", setup="startup = True")
         with (
-            patch.dict(os.environ, SA_AGY_QUOTA_PREFLIGHT="0"),
             patch.object(turn_runner, "build_server_cmd_and_stream_cls",
                          return_value=([sys.executable, str(script), str(cancel_signal)], AgyAcpStream)),
             signal_socket(cancel_signal) as listener,
@@ -41,6 +40,25 @@ def test_daemon_eof_cancels_acp():
                 assert wire.read() == b"sid-1"
 
     print("PASS: SubagentDaemon EOF cancellation")
+
+
+def test_agy_reports_upstream_quota_error():
+    with isolated_runtime() as tmp:
+        sock = tmp / "daemon.sock"
+        script = write_rpc_server(tmp, "fake_acp.py", setup="""
+            def handle_prompt(rid, sid, text):
+                error(rid, 429, "RESOURCE_EXHAUSTED quota")
+        """)
+        with (
+            patch.object(turn_runner, "build_server_cmd_and_stream_cls",
+                         return_value=([sys.executable, str(script)], AgyAcpStream)) as build,
+            running_daemon(SubagentDaemon(sock)),
+            daemon_request(sock, action="run", agent="agy", model="gemini-4-carbon-medium", cwd=str(tmp), prompt="task") as frames,
+        ):
+            result = list(frames)[-1]
+        build.assert_called_once_with("agy", [])
+        assert result["type"] == "result" and result["agent"] == "agy", result
+        assert result["result"]["status"] == "ERROR" and "RESOURCE_EXHAUSTED quota" in result["result"]["error"], result
 
 
 def test_active_session_collision():
@@ -312,7 +330,7 @@ def test_failure_to_write_ledger_keeps_successful_result():
 
 
 CASES = (
-    host_reaper_cases, test_daemon_eof_cancels_acp, test_active_session_collision,
+    host_reaper_cases, test_daemon_eof_cancels_acp, test_agy_reports_upstream_quota_error, test_active_session_collision,
     test_codex_message_segments, test_terminate_process_group, test_restart_recovers_stale_socket,
     test_restart_during_old_host_shutdown, test_query_rejects_malformed_frames,
     test_status_and_stop_exit_codes, test_restart_checks_replacement_daemon,

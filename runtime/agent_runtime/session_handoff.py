@@ -153,7 +153,7 @@ def inspect_local_session(agent: str, session_id: str) -> Optional[Dict[str, Any
     return _inspect_agy_db(session_id.strip()) if ag == "agy" else _inspect_jsonl_session(ag, session_id.strip())
 
 def format_handoff_prompt(old_sid: str, turns: List[Dict[str, Any]], current_prompt: str) -> str:
-    lines = [f'<previous_session_history from_session="{old_sid}" turns="{len(turns)}">', "以下为前序子代理会话（因缓存过期或配额不足等原因已自动切换新会话）的全部历史问答记录，请直接基于这些前序上下文继续执行末尾的【本轮新指令】：", ""]
+    lines = [f'<previous_session_history from_session="{old_sid}" turns="{len(turns)}">', "以下为前序子代理会话的全部历史问答记录，请直接基于这些前序上下文继续执行末尾的【本轮新指令】：", ""]
     for idx, t in enumerate(turns, 1):
         lines.extend([f"=== 第 {idx} 轮 ===", "[主代理输入]:", str(t.get("prompt") or ""), "[子代理回复]:", str(t.get("response") or ""), ""])
     if lines[-1] == "":

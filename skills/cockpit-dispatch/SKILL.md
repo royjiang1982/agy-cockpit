@@ -17,7 +17,7 @@ description: >-
 
 ## 执行与结果
 
-`cli` 用常驻包装器（`sa-agy` 仅用于显式配置的 AGY ACP；禁用 `agy -p` 派单，内部配额探测除外）：
+`cli` 用常驻包装器（`sa-agy` 仅用于显式配置的 AGY ACP；禁用 `agy -p` 派单）：
 
 ```bash
 PLUGIN_BIN=~/.gemini/config/plugins/agy-cockpit/runtime/bin
@@ -34,7 +34,7 @@ PLUGIN_BIN=~/.gemini/config/plugins/agy-cockpit/runtime/bin
 | `sa-grok` | `-m <model> --effort <effort>` | `-r <id>` |
 | `sa-pi` | `-m <model> --thinking <effort>`；也接受 `-m <model>:<effort>` | `--session <session_file>` |
 
-effort 为空省略对应参数。Pi 仅识别受支持的 effort 后缀，显式 `--thinking` 优先。**续接**优先取 stdout 首条 `▶ <engine> 会话 <id>` 的实际引擎和 ID（配额切换不用旧值）。Pi 会话行带 `…`、路径不存在或需确认路径完整时，不用卡片值，直接定向读 `.jsonl` 头部 `init.session_file`；核实文件存在才续接，禁读全文。
+effort 为空省略对应参数。Pi 仅识别受支持的 effort 后缀，显式 `--thinking` 优先。**续接**优先取 stdout 首条 `▶ <engine> 会话 <id>` 的实际引擎和 ID。Pi 会话行带 `…`、路径不存在或需确认路径完整时，不用卡片值，直接定向读 `.jsonl` 头部 `init.session_file`；核实文件存在才续接，禁读全文。
 
 **正文** ≤8,000 B 只读 stdout；有 `完整报告：<path>.md` 只 `read_file` 该文件一次。除上述 Pi 例外，禁为取正文或 ID 翻 `.jsonl`；仅异常/断线排障查末行。发布失败看 stderr，无可靠 ID 不猜。
 

@@ -20,7 +20,7 @@ from .host_reaper import evict_idle_hosts, resolve_host_idle_timeout
 from .resident import ResidentServer
 from .turn_runner import (
     AgyAcpStream, CodexStream, DroidAcpStream, GrokAcpStream, PiRpcStream,
-    build_server_cmd_and_stream_cls, preflight_agy_request, record_turn_completion, run_turn,
+    build_server_cmd_and_stream_cls, record_turn_completion, run_turn,
 )
 
 IDLE_TIMEOUT_SECONDS = 1800.0

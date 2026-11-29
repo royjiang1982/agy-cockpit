@@ -13,8 +13,6 @@ SUITES = (
     "test-sa-guard.py",
     "verify_dispatch_policy.py",
     "test_installer.py",
-    "test_agy_quota.py",
-    "test_agy_quota_e2e.py",
     "verify_agent_runtime.py",
     "test_sa_run_view.py",
 )

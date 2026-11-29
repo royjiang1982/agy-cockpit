@@ -96,11 +96,14 @@ const quota = nodes.qdBody.innerHTML;
 run("fixtureQuota['gemini-weekly'].stale = true; renderQuotaFootBar(fixtureQuota)");
 const beforeClick = calls.length;
 nodes.footBar.handlers.click();
-console.log(JSON.stringify({
-  board, clearedBoard: nodes.modelPanel.innerHTML, quota, staleQuota: nodes.qdBody.innerHTML,
-  geminiTitle: nodes.fbAgyG.title, claudeTitle: nodes.fbAgyC.title,
-  beforeClick, calls, expanded: nodes.footBar.attrs['aria-expanded'],
-}));
+setImmediate(() => {
+  nodes.qdRefresh.handlers.click();
+  console.log(JSON.stringify({
+    board, clearedBoard: nodes.modelPanel.innerHTML, quota, staleQuota: nodes.qdBody.innerHTML,
+    geminiTitle: nodes.fbAgyG.title, claudeTitle: nodes.fbAgyC.title,
+    beforeClick, calls, expanded: nodes.footBar.attrs['aria-expanded'],
+  }));
+});
 """
 
 
@@ -344,9 +347,9 @@ class OrchestratorRecognitionTests(unittest.TestCase):
             board = models_board.build_models_board([], [fb])
             self.assertEqual([it["model"] for it in board["items"]], ["Neon", "Flash"])
 
-    def test_index_html_renders_model_bars_and_refreshes_on_quota_open(self):
+    def test_index_html_renders_model_bars_and_refreshes_quota_on_open_and_click(self):
         markup = _Markup((ROOT / "index.html").read_text(encoding="utf-8"))
-        ids = {"modelPanel", "qdBody", "footBar", "quotaDrawer", "fbAgyG", "fbAgyC"}
+        ids = {"modelPanel", "qdBody", "qdRefresh", "footBar", "quotaDrawer", "fbAgyG", "fbAgyC"}
         self.assertLessEqual(ids, {attrs.get("id") for _, attrs in markup.tags})
         self.assertTrue(markup.scripts)
         fixture = dict(ids=sorted(ids), scripts=[s.replace("__UI_VERSION__", "1") for s in markup.scripts])
@@ -377,7 +380,10 @@ class OrchestratorRecognitionTests(unittest.TestCase):
         self.assertIn("42%", result["geminiTitle"])
         self.assertIn("0%", result["claudeTitle"])
         self.assertEqual(result["beforeClick"], 0)
-        self.assertEqual(result["calls"], [["/api/quota/refresh?mode=open", "POST"]])
+        self.assertEqual(result["calls"], [
+            ["/api/quota/refresh?mode=open", "POST"],
+            ["/api/quota/refresh?mode=manual", "POST"],
+        ])
         self.assertEqual(result["expanded"], "true")
 
 

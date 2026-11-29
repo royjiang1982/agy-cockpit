@@ -80,10 +80,6 @@ def control_rows:
   (.item | object_or_empty) as $item
   | (.usage | object_or_empty) as $usage
   | if .event == "init" then control("session"; "▶ \(.agent // "agy") 会话 \(.conversation_id)（\(((.init | object_or_empty | .model) // "acp") | model_name)）")
-  elif (.event == "quota_fallback" or .type == "quota_fallback") then
-    (((.rem_frac | numbers) // 0) * 1000 | round / 10) as $remaining
-    | (((.threshold | numbers) // 0.05) * 1000 | round / 10) as $threshold
-    | control("quota"; "⚡ 配额预检：\(.from_agent // "agy")/\(.from_model) 剩余 \($remaining)%（≤\($threshold)%），已自动切换至 \(.to_agent // "droid")/\(.to_model)\(if (.handoff_from_session // "") != "" then "（已迁移原会话上下文）" else "" end)")
   elif .type == "thread.started" then control("session"; "▶ codex 会话 \(.thread_id)")
   elif .type == "item.completed" and $item.type == "error" then
     (($item.message | strings) // "") | select(test("bypass-hook-trust") | not) | control("warning"; "⚠ \(. | short)")
@@ -118,7 +114,7 @@ def line_size: utf8bytelength + 1;
 
 # 视图总预算扣除足额正文和换行。各协议标记独立留额，噪声不能挤掉会话或终态。
 def control_budget:
-  {session: 240, result: 130, result_error: 215, quota: 158, warning: 42, turn_error: 44, turn_done: 44};
+  {session: 240, result: 130, result_error: 215, warning: 42, turn_error: 44, turn_done: 44};
 def progress_budget: 320;
 
 def show_control($row):

@@ -341,24 +341,16 @@ def canonical_model_label(raw_model: str) -> str:
     return base
 
 
-def model_quota_family(raw_model: str, *, agy_dispatch=False) -> str:
-    """Classify display labels or, for routing, match only explicit AGY name tokens."""
+def model_quota_family(raw_model: str) -> str:
+    """Classify display labels for quota and cost accounting."""
     low = (raw_model or "").lower()
-    claude = ("claude", "opus", "sonnet")
-    gemini = ("gemini", "carbon", "argon", "hydrogen", "neon", "flash")
-    if agy_dispatch:
-        names = set(re.findall(r"[a-z0-9]+", low))
-        matches = names.__contains__
-        claude += ("haiku",)
-    else:
-        matches = low.__contains__
-        claude += ("gpt-oss",)
-        gemini += ("3.1 pro", "3.1-pro", "orchestrator")
-    if any(map(matches, claude)):
+    claude = ("claude", "opus", "sonnet", "gpt-oss")
+    gemini = ("gemini", "carbon", "argon", "hydrogen", "neon", "flash", "3.1 pro", "3.1-pro", "orchestrator")
+    if any(name in low for name in claude):
         return "claude"
-    if any(map(matches, gemini)):
+    if any(name in low for name in gemini):
         return "gemini"
-    return "grok" if not agy_dispatch and "grok" in low else "other"
+    return "grok" if "grok" in low else "other"
 
 
 def _model_rates(raw_model: str, prompt: int, event_ts: float | None = None) -> tuple[float, float, float, float]:

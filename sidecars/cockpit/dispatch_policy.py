@@ -7,14 +7,12 @@ import json
 import os
 import shutil
 import threading
-import time
 from pathlib import Path
 
 import dispatch_models  # Adds the bundled runtime to sys.path.
-from cockpit_io import atomic_write_text, find_cli_bin, finite_number
-from pricing import model_quota_family
+from cockpit_io import atomic_write_text, find_cli_bin
 from agent_runtime.policy_contract import (
-    EFFORTS, resolve_effective_effort, resolve_policy_path, strict_json_loads, unique_json_object, valid_model,
+    EFFORTS, resolve_effective_effort, resolve_policy_path, strict_json_loads, valid_model,
 )
 
 DATA_DIR = Path.home() / ".gemini/antigravity/sidecar_data/statusline"
@@ -24,7 +22,6 @@ ROLE_READ_ONLY = {"scout": True, "standard": False, "deep": False, "expert": Fal
 ENGINES = ("agy", "codex", "droid", "grok", "pi")
 CHANNELS = ("cli", "invoke_subagent", "swarm")
 NATIVE_MODELS = ("flash", "inherit", "pro")
-MAX_QUOTA_AGE_SEC = 300
 MAX_PANEL_COUNT = 12
 _LOCK, _REAL_WHICH = threading.Lock(), shutil.which
 _BUNDLED_BIN = Path(__file__).resolve().parents[2] / "runtime" / "bin"
@@ -57,7 +54,7 @@ def default_policy():
     ])
     fallback_specs = {"agy": ("hydrogen", "neon", "carbon", "opus"), "codex": ("sol", "astra")}
     return dict(schema_version=SCHEMA_VERSION, revision=1, enabled=True, external_enabled=True,
-                allow_swarm=False, codex_fast=True, quota_fallback=dict(enabled=True, threshold_pct=5),
+                allow_swarm=False, codex_fast=True,
                 roles=roles, fallbacks={f"{engine}:{model}": [_target("droid", model, "same", enabled=True)]
                                        for engine, models in fallback_specs.items() for model in models})
 
@@ -82,20 +79,14 @@ def _validate_target(target, allow_enabled=False):
     if "enabled" in target:
         _bool(target["enabled"])
 def validate_policy(payload):
-    """Validate a complete v1 policy; normalize optional invariant read_only fields."""
+    """Validate a complete v1 policy and discard its retired quota setting."""
     switches = ("enabled", "external_enabled", "allow_swarm", "codex_fast")
-    _fields(payload, ("schema_version", "revision", "quota_fallback", "roles", "fallbacks", *switches))
+    _fields(payload, ("schema_version", "revision", "roles", "fallbacks", *switches), ("quota_fallback",))
     if type(payload["schema_version"]) is not int or payload["schema_version"] != SCHEMA_VERSION:
         raise ValueError("unsupported schema_version")
     _revision(payload["revision"])
     for name in switches:
         _bool(payload[name])
-    quota = payload["quota_fallback"]
-    _fields(quota, ("enabled", "threshold_pct"))
-    _bool(quota["enabled"])
-    threshold = quota["threshold_pct"]
-    if type(threshold) is not int or not 0 <= threshold <= 50:
-        raise ValueError("invalid quota threshold")
     _fields(payload["roles"], ROLE_READ_ONLY)
     roles = {}
     for name, read_only in ROLE_READ_ONLY.items():
@@ -120,8 +111,10 @@ def validate_policy(payload):
             raise ValueError("invalid fallback key or list")
         for target in targets:
             _validate_target(target, allow_enabled=True)
-    return dict(payload, roles=roles, quota_fallback=dict(quota),
-                fallbacks={key: [dict(target) for target in targets] for key, targets in fallbacks.items()})
+    policy = dict(payload, roles=roles,
+                  fallbacks={key: [dict(target) for target in targets] for key, targets in fallbacks.items()})
+    policy.pop("quota_fallback", None)
+    return policy
 
 def policy_file_path(policy_path=None, *, state_path=None):
     return resolve_policy_path(policy_path, state_path=state_path or STATE_PATH)
@@ -171,56 +164,8 @@ def save_policy(payload, *, expected_revision, policy_path=None):
 def reset_policy(*, expected_revision, policy_path=None):
     return _write_policy(default_policy(), expected_revision, policy_path)
 
-def _quota_cache(state_path):
-    if state_path is not None:
-        paths = (Path(state_path),)
-    else:
-        alt = STATE_PATH.with_name("state.json" if STATE_PATH.name == "view_state.json" else "view_state.json")
-        paths = (STATE_PATH, alt)
-    for path in paths:
-        try:
-            state = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique_json_object)
-            cache = state.get("quota_cache") if isinstance(state, dict) else None
-            return cache if isinstance(cache, dict) else {}
-        except FileNotFoundError:
-            continue
-        except (OSError, ValueError, RecursionError):
-            continue
-    return {}
-
-def _quota_hint(row, now):
-    def numeric(value):
-        # Do not treat numeric strings as observed dispatch quota.
-        return value if type(value) in (int, float) and finite_number(value) is not None else None
-
-    observed, reset, fraction = numeric(row.get("observed_at")), numeric(row.get("reset_ts")), numeric(row.get("rem_frac"))
-    pct = numeric(row.get("pct", None if fraction is None or not 0 <= fraction <= 1 else fraction * 100))
-    if pct is not None and not 0 <= pct <= 100:
-        pct = None
-    fresh = (pct is not None and observed is not None and observed > 0 and 0 <= now - observed <= MAX_QUOTA_AGE_SEC
-             and not row.get("stale") and reset is not None and 0 < reset and now < reset)
-    return dict(pct=pct, observed_at=observed, reset_ts=reset, fresh=fresh)
-
-def _limiting_hint(rows):
-    fresh = [row for row in rows if row["fresh"]]
-    return (min(fresh, key=lambda row: (row["pct"], -row["observed_at"])) if fresh else
-            max(rows, key=lambda row: row["observed_at"] or 0, default=_quota_hint({}, 0)))
-def probe_capabilities(state_path=None, *, now=None):
-    """Executable discovery plus persisted (never polled) quota samples."""
-    now = time.time() if now is None else now
-    quota, agy_families = {engine: [] for engine in ENGINES}, {"gemini": [], "3p": []}
-    for bucket, row in _quota_cache(state_path).items():
-        if not isinstance(row, dict):
-            continue
-        prefix = bucket.split("-", 1)[0]
-        hint = _quota_hint(row, now)
-        if prefix in agy_families:
-            quota["agy"].append(hint)
-            agy_families[prefix].append(hint)
-        elif prefix in ENGINES:
-            if prefix == "codex" and row.get("limit_id") not in (None, "", "codex"):
-                continue  # Alternate limit IDs need model-specific evidence.
-            quota[prefix].append(hint)
+def probe_capabilities():
+    """Report available executables and default policy models."""
     policy = default_policy()
     models = {engine: set() for engine in ENGINES}
     for role in policy["roles"].values():
@@ -230,10 +175,7 @@ def probe_capabilities(state_path=None, *, now=None):
         for target in chain:
             models[target["engine"]].add(target["model"])
     return dict(available_engines=[engine for engine in ENGINES if _has_wrapper(engine)],
-                models={engine: sorted(names) for engine, names in models.items()},
-                quota={engine: _limiting_hint(rows) for engine, rows in quota.items()},
-                agy_quota={family: _limiting_hint(rows) for family, rows in agy_families.items()
-                           if rows or any(agy_families.values())})
+                models={engine: sorted(names) for engine, names in models.items()})
 
 def _selection(target, policy, caps, state_path, *, read_only):
     channel, engine, raw_model, effort = (target[key] for key in ("channel", "engine", "model", "effort"))
@@ -247,14 +189,6 @@ def _selection(target, policy, caps, state_path, *, read_only):
             return None, "cli_unavailable"
         codex_rpc = policy["external_enabled"] and "codex" in caps.get("available_engines", ())
         model = dispatch_models.resolve_model_id(engine, raw_model, effort, agy_state_path=state_path, allow_codex_rpc=codex_rpc)
-        if engine == "agy":
-            family = model_quota_family(model, agy_dispatch=True)
-            quota = caps.get("agy_quota", {}).get({"claude": "3p", "gemini": "gemini"}.get(family), {})
-        else:
-            quota = caps.get("quota", {}).get(engine, {})
-        cutoff = policy["quota_fallback"]
-        if cutoff["enabled"] and quota.get("fresh") and quota["pct"] <= cutoff["threshold_pct"]:
-            return None, "quota_low"
     elif channel == "swarm":
         if not policy["allow_swarm"]:
             return None, "swarm_disabled"
@@ -358,7 +292,7 @@ def resolve_role(role, policy=None, capabilities=None, *, policy_path=None, stat
         raise ValueError(f"panel count must be an integer from 1 to {MAX_PANEL_COUNT}")
     if not policy["enabled"]:
         return dict(mode="disabled", channel="direct", reason="dispatch_disabled")
-    caps = probe_capabilities(state_path) if capabilities is None else capabilities
+    caps = probe_capabilities() if capabilities is None else capabilities
     cfg = policy["roles"][role]
     if role == "panel":
         return _resolve_panel(cfg, policy, caps, count, state_path, read_only=effective_ro, blind=blind)
@@ -369,5 +303,5 @@ def resolve_all(policy=None, capabilities=None, *, policy_path=None, state_path=
         if (loaded := load_policy(policy_path))["degraded"]:
             return degraded_all(loaded["read_only_warning"])
         policy = loaded["policy"]
-    caps = probe_capabilities(state_path) if capabilities is None else capabilities
+    caps = probe_capabilities() if capabilities is None else capabilities
     return {role: resolve_role(role, policy, caps, state_path=state_path) for role in ROLE_READ_ONLY}

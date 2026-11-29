@@ -109,11 +109,11 @@ def handle_dispatch_request(handler, path, qs, state_module):
     policy_path = dispatch_policy.policy_file_path(state_path=state_path)
     if method in ("GET", "HEAD") and path in (_CAPABILITIES, _POLICY):
         if path == _CAPABILITIES:
-            respond(200, dispatch_policy.probe_capabilities(state_path=state_path))
+            respond(200, dispatch_policy.probe_capabilities())
             return
         current = dispatch_policy.load_policy(policy_path)
         if qs.get("resolve") == ["1"]:
-            caps = dispatch_policy.probe_capabilities(state_path=state_path)
+            caps = dispatch_policy.probe_capabilities()
             resolved = (
                 dispatch_policy.degraded_all(current["read_only_warning"])
                 if current["degraded"]

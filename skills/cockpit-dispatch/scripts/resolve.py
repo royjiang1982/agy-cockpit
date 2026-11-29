@@ -37,7 +37,7 @@ def main(argv=None):
         if not 1 <= args.count <= dispatch_policy.MAX_PANEL_COUNT:
             parser.error(f"--count must be an integer from 1 to {dispatch_policy.MAX_PANEL_COUNT}")
     if args.capabilities:
-        result = dispatch_policy.probe_capabilities(state_path=args.state_path)
+        result = dispatch_policy.probe_capabilities()
     elif args.all:
         result = dispatch_policy.resolve_all(policy_path=args.policy_path, state_path=args.state_path)
     else:

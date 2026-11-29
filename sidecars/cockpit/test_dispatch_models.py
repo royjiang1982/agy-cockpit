@@ -116,12 +116,22 @@ class DispatchModelsTests(DispatchFixture):
         self.assertEqual((route["model"], route["reason"]), ("pro", "fallback"))
         self.assertEqual(route["skipped"][0]["reason"], "cli_unavailable")
 
-    def test_same_fallback_inherits_concrete_agy_effort_if_unspecified(self):
+    def test_same_fallback_inherits_agy_effort(self):
         p = dp.default_policy()
-        model = "gemini-4-hydrogen-xhigh"
-        p["fallbacks"][f"agy:{model}"] = [dp._target("droid", "fixture-model", "same")]
-        for effort, expected in (("", "xhigh"), ("low", "low")):
-            with self.subTest(effort=effort):
+        for model, effort, expected in (
+            ("gemini-4-hydrogen-xhigh", "", "xhigh"),
+            ("gemini-4-neon-xhigh", "same", "xhigh"),
+            ("gemini-4-hydrogen-xhigh", "low", "low"),
+            ("gemini-4-neon-low", "", "low"),
+            ("gemini-4-neon", "", "medium"),
+            ("neon", "", "medium"),
+            ("flash", "", "high"),
+            ("claude-sonnet-5-5", "", "high"),
+            ("claude-opus-5-5", "off", "off"),
+            ("custom-agy", "", ""),
+        ):
+            with self.subTest(model=model, effort=effort):
+                p["fallbacks"] = {f"agy:{model}": [dp._target("droid", "fixture-model", "same")]}
                 p["roles"]["scout"]["primary"] = dp._target("agy", model, effort)
                 route = dp.resolve_role("scout", p, {"available_engines": ["droid"]})
                 self.assertEqual((route["engine"], route["effort"], route["reason"]), ("droid", expected, "fallback"))
@@ -164,7 +174,9 @@ class DispatchModelsTests(DispatchFixture):
         caps = {"available_engines": ["agy", "codex", "droid"], "quota": {"codex": {"fresh": True, "pct": 0}}}
         self.assertEqual(dp.resolve_role("standard", p, caps)["model"], "gemini-4.5-neon-medium")
         deep = dp.resolve_role("deep", p, caps)
-        self.assertEqual((deep["engine"], deep["model"], deep["effort"]), ("droid", "gpt-6.4-sol", "high"))
+        self.assertEqual((deep["engine"], deep["model"], deep["effort"]), ("codex", "gpt-6.4-sol", "high"))
+        deep_fb = dp.resolve_role("deep", p, {"available_engines": ["agy", "droid"]})
+        self.assertEqual((deep_fb["engine"], deep_fb["model"], deep_fb["effort"]), ("droid", "gpt-6.4-sol", "high"))
 
     def test_codex_model_discovery_prefers_app_server_rpc_and_caches_failure(self):
         self.codex_cache.write_text(json.dumps({"models": [{"slug": "gpt-6.6-sol"}]}))

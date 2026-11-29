@@ -121,10 +121,9 @@
       onOptCommit: () => commit(false),
     })];
     if (canFallbackToDroid(cur)) {
-      kids.push(renderDroidCard(p, cur, {
+      kids.push(renderDroidCard(cur, {
         enabled: Boolean(activeFb), activeEntry: activeFb,
         onToggle: on => { syncFallback(p, cur, on); commit(); },
-        onOptCommit: () => commit(false),
       }));
     }
     return kids;
@@ -193,10 +192,9 @@
       onOptCommit: () => commit(false),
     })];
     if (canFallbackToDroid(target)) {
-      kids.push(renderDroidCard(p, target, {
+      kids.push(renderDroidCard(target, {
         enabled: fbOn, activeEntry: activeFb,
         onToggle: on => { if (isNew) { view = { ...view, fbEnabled: on }; render(); } else { syncFallback(p, target, on); commit(); } },
-        onOptCommit: () => commit(false),
       }));
     }
     if (isNew) {

@@ -61,11 +61,10 @@ class DispatchAPITests(DispatchFixture):
             client.close()
 
     def test_get_resolved_policy_capabilities_and_token_injection(self):
-        self.state_path.write_text(json.dumps({"quota_cache": {"codex-5h": {"pct": 42}}}))
         status, capabilities, _ = self.request("GET", "/api/dispatch-capabilities")
         self.assertEqual(status, 200)
         self.assertEqual(capabilities["available_engines"], ["agy", "codex"])
-        self.assertEqual(capabilities["quota"]["codex"]["pct"], 42)
+        self.assertEqual(set(capabilities), {"available_engines", "models"})
         status, raw, _ = self.request("GET", "/api/dispatch-policy")
         self.assertEqual(status, 200)
         self.assertFalse(raw["exists"])

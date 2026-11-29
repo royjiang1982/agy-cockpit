@@ -14,7 +14,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import dispatch_policy
 import server
-from agent_runtime import dispatch_policy_reader, policy_contract
+from agent_runtime import policy_contract
 
 
 COCKPIT = Path(__file__).resolve().parent
@@ -226,14 +226,12 @@ class ArchitectureContracts(unittest.TestCase):
                     relative = path.relative_to(REPO)
                     self.assertTrue((target / relative).is_file(), f"Not installed: {relative}")
 
-    def test_policy_reader_and_sidecar_share_effort_contract(self):
-        for consumer in (dispatch_policy, dispatch_policy_reader):
-            with self.subTest(consumer=consumer.__name__):
-                self.assertIs(consumer.EFFORTS, policy_contract.EFFORTS)
-                self.assertIs(consumer.resolve_effective_effort, policy_contract.resolve_effective_effort)
-                # Both resolve inherited effort from the shared defaults, not a copied table.
-                with patch.dict(policy_contract.AGY_DEFAULT_EFFORT, {"neon": "xhigh"}):
-                    self.assertEqual(consumer.resolve_effective_effort("neon", "same"), "xhigh")
+    def test_sidecar_shares_effort_contract(self):
+        self.assertIs(dispatch_policy.EFFORTS, policy_contract.EFFORTS)
+        self.assertIs(dispatch_policy.resolve_effective_effort, policy_contract.resolve_effective_effort)
+        # Sidecar resolves inherited effort from the shared defaults, not a copied table.
+        with patch.dict(policy_contract.AGY_DEFAULT_EFFORT, {"neon": "xhigh"}):
+            self.assertEqual(dispatch_policy.resolve_effective_effort("neon", "same"), "xhigh")
 
 
 if __name__ == "__main__":

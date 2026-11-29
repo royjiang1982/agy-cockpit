@@ -1,8 +1,7 @@
-"""Single-turn session claim, quota preflight, event forwarding and ledger writes."""
+"""Single-turn session claim, event forwarding and ledger writes."""
 import json
 import os
 from pathlib import Path
-import re
 import select
 import socket
 import sys
@@ -20,10 +19,8 @@ from .acp_stream import (
 )
 from .codex_stream import CodexStream, codex_server_command
 from .pi_stream import PiRpcStream, pi_server_command
-from .agy_quota import invalidate_agy_quota_cache, preflight_agy_request
 from .cli_events import should_emit
 from .daemon_config import build_clean_subagent_env
-from .handoff_text import _unwrap_handoff_prompt
 from .proc_utils import find_cli_binary, terminate_proc_group
 from .session_handoff import (
     extract_event_tokens, prepare_session_handoff, record_turn_completion, seed_handoff_ledger,
@@ -65,7 +62,6 @@ def run_turn(daemon, conn: socket.socket, req: Dict[str, Any]) -> None:
     prompt = str(req.get("prompt") or "")
     config_list = req.get("config") or []
     image_paths = req.get("image_paths") or []
-    preflight_event, preflight_handoff = None, None
 
     requested_sid = session_id
     discovered_sid = session_id
@@ -117,23 +113,13 @@ def run_turn(daemon, conn: socket.socket, req: Dict[str, Any]) -> None:
     try:
         if requested_sid:
             claimed_sid = daemon.claim_session_id(requested_sid)
-        if agent == "agy":
-            pf = preflight_agy_request(agent=agent, model=model, effort=effort, mode=mode, requested_sid=requested_sid,
-                                       cwd=cwd, prompt=prompt, state_dir=daemon.socket_path.parent)
-            if pf["should_fallback"]:
-                agent, model, effort, mode, prompt = (pf[k] for k in ("agent", "model", "effort", "mode", "prompt"))
-                session_id, discovered_sid, preflight_event, preflight_handoff = "", "", pf["event"], pf["handoff"]
-        if preflight_event:
-            send_frame({"type": "event", "event": preflight_event})
         os.makedirs(cwd, exist_ok=True)
         env = build_clean_subagent_env()
         env["PATH"] = str(Path(__file__).resolve().parents[1] / "bin") + os.pathsep + env.get("PATH", "")
         server_cmd, stream_cls = build_server_cmd_and_stream_cls(agent, config_list)
         raw_prompt, d_dir = prompt, daemon.socket_path.parent
-        if preflight_handoff:
-            _, raw_prompt = _unwrap_handoff_prompt(prompt)
-        handoff = preflight_handoff or prepare_session_handoff(agent, session_id, raw_prompt, d_dir)
-        if handoff and not preflight_handoff:
+        handoff = prepare_session_handoff(agent, session_id, raw_prompt, d_dir)
+        if handoff:
             session_id, prompt = "", handoff["effective_prompt"]
             send_frame({"type": "event", "event": handoff["event"]})
         host, inbox = daemon._acquire_resident(agent, cwd, server_cmd, session_id, env)
@@ -237,10 +223,6 @@ def run_turn(daemon, conn: socket.socket, req: Dict[str, Any]) -> None:
                 except (OSError, ValueError):
                     pass  # Logging must not override the completed turn.
     except Exception as exc:
-        if agent == "agy" and re.search(r"quota|exhausted|rate[ _-]?limit|\b429\b|配额|额度", str(exc), re.I):
-            invalidate_agy_quota_cache()
-        if isinstance(exc, RuntimeError) and "cross-engine handoff" in str(exc):
-            send_frame({"type": "error", "error": str(exc)})
         final_sid = discovered_sid or ""
         pending_result = {
             "type": "result", "agent": agent,

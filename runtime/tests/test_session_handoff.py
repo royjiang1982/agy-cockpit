@@ -13,7 +13,7 @@ from agent_runtime.session_handoff import (
 
 def test_session_auto_handoff():
     """Verify auto-handoff on expired cache (>600s) + context > 200k across multi-turn ledger & SQLite/JSONL fallbacks."""
-    with isolated_runtime({"SA_AGY_QUOTA_PREFLIGHT": "0"}) as tmp:
+    with isolated_runtime() as tmp:
         sock_path = tmp / "handoff.sock"
 
         captured_calls = []

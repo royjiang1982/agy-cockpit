@@ -59,10 +59,8 @@ def test_compact_view(run):
                                             status="pending", arguments=param)}
     finish = {"type": "tool_call", "item": {**tool["item"], "status": "completed", "output": output}}
     failed_tool = {"type": "tool_call", "item": dict(name="read", status="failed", output=output)}
-    notice = {"type": "quota_fallback", "from_agent": "agy", "from_model": "a",
-              "to_agent": "codex", "to_model": "c", "rem_frac": 0.02}
     completed = run([
-        notice, {"type": "thread.started", "thread_id": "test-codex"}, "diagnostic",
+        {"type": "thread.started", "thread_id": "test-codex"}, "diagnostic",
         tool, finish, {"type": "text_delta", "delta": "hidden-text-delta"}, tool, finish,
         {"type": "thinking", "text": "hidden-thought"},
         item("command_execution", phase="started", command=param),
@@ -76,7 +74,7 @@ def test_compact_view(run):
     out = completed.stdout.decode()
     lines = out.splitlines()
     assert [line for line in lines if line.startswith("▶ ")] == ["▶ codex 会话 test-codex"]
-    assert lines[0].startswith("⚡ 配额预检：") and "■ SUCCESS " in lines
+    assert lines[0] == "▶ codex 会话 test-codex" and "■ SUCCESS " in lines
     assert lines.count("→ " + tool_name) == 1
     assert "! diagnostic" in lines
     assert "→ command" in lines and "  ✗ command (exit=7)" in lines
