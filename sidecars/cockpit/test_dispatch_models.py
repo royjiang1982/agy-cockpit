@@ -42,7 +42,6 @@ class DispatchModelsTests(DispatchFixture):
         self.assertNotIn("Traceback", stderr.getvalue())
 
     def test_cli_subprocess_works_from_unrelated_cwd_with_empty_path(self):
-        self.policy_path.write_text(json.dumps(dict(dp.default_policy(), allow_swarm=True)))
         for action in (("--all",), ("--capabilities",), ("--role", "scout")):
             with self.subTest(action=action):
                 child = self.resolve_cli(*action)
@@ -50,7 +49,7 @@ class DispatchModelsTests(DispatchFixture):
                 body = json.loads(child.stdout)
                 if action[0] == "--all":
                     self.assertEqual(set(body), set(dp.ROLE_READ_ONLY))
-                    self.assertEqual(body["deep"]["channel"], "swarm")
+                    self.assertEqual((body["deep"]["channel"], body["deep"]["reason"]), ("invoke_subagent", "primary"))
                 elif action[0] == "--capabilities":
                     self.assertEqual(body["available_engines"], [])
                 else:
@@ -122,10 +121,10 @@ class DispatchModelsTests(DispatchFixture):
         p["roles"]["scout"]["primary"] = dp._target("codex", "gpt-6.1-sol", "high")
         p["fallbacks"] = {
             "codex:gpt-6.2-sol": [dp._target("agy", "pro", channel="invoke_subagent")],
-            "codex:sol": [dp._target("agy", "flash_lite", channel="invoke_subagent")],
+            "codex:sol": [dp._target("agy", "inherit", channel="invoke_subagent")],
         }
         route = dp.resolve_role("scout", dp.validate_policy(p), {"available_engines": []})
-        self.assertEqual((route["model"], route["reason"]), ("flash_lite", "fallback"))
+        self.assertEqual((route["model"], route["reason"]), ("inherit", "fallback"))
         self.assertEqual(route["skipped"][0]["reason"], "cli_unavailable")
 
     def test_versionless_families_auto_resolve_to_latest_cached_models(self):

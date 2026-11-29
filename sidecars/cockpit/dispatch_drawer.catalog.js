@@ -1,13 +1,13 @@
 (() => {
   'use strict';
 
-  const PRIMARY_ENGINES = ['agy', 'codex', 'grok'];
+  const PRIMARY_ENGINES = ['native', 'agy', 'codex', 'grok'];
   const ENG = {
-    agy: { label: 'AGY', brand: 'agy' },
+    native: { label: 'AGY 内置', brand: 'native' },
+    agy: { label: 'AGY ACP', brand: 'agy' },
     codex: { label: 'Codex', brand: 'codex' },
     grok: { label: 'Grok', brand: 'grok' },
     droid: { label: 'Droid', brand: 'droid' },
-    native: { label: '内置', brand: 'native' },
     swarm: { label: 'Swarm', brand: 'swarm' },
   };
   const EFF = { '': '', low: '低', medium: '中', high: '高', xhigh: '极高', max: 'Max', ultra: 'Ultra', same: '同档' };
@@ -23,6 +23,11 @@
     id, label, efforts, re, ...(brand ? { brand } : {}), ...(group ? { group } : {}),
   });
   const CATALOG = {
+    native: [
+      fam('flash', 'Flash', [], /^flash$/),
+      fam('inherit', '跟随主模型', [], /^inherit$/),
+      fam('pro', 'Pro', [], /^pro$/),
+    ],
     agy: [
       fam('hydrogen', 'Hydrogen', E4, /^hydrogen$|^gemini-[\d.]+-hydrogen(?:-[a-z]+)?$/, 'agy', 'Gemini'),
       fam('neon', 'Neon', E4, /^neon$|^gemini-[\d.]+-neon(?:-[a-z]+)?$/, 'agy', 'Gemini'),
@@ -46,6 +51,7 @@
 
   const t = (engine, model, effort = '', channel = 'cli', extra = {}) => ({ channel, engine, model, effort, ...extra });
   const DEFAULT_SEAT_POOL = [
+    ...['pro', 'inherit', 'flash'].map(model => t('agy', model, '', 'invoke_subagent', { enabled: true })),
     t('agy', 'neon', 'xhigh', 'cli', { enabled: true }),
     t('agy', 'carbon', 'high', 'cli', { enabled: true }),
     t('agy', 'opus', 'high', 'cli', { enabled: true }),
@@ -69,6 +75,7 @@
   const findSpec = (ek, mod) => modelsFor(ek).find(s => s.re.test(String(mod || '').toLowerCase()));
   const effortOf = x => x.effort || (/(?:[-:])(low|medium|high|xhigh|max|ultra)$/i.exec(x.model || '')?.[1]?.toLowerCase() || '');
   const buildTarget = (ek, spec, effort, extra = {}) => {
+    if (ek === 'native') return t('agy', spec.id, '', 'invoke_subagent', extra);
     const eff = spec.efforts.includes(effort)
       ? effort
       : (spec.efforts.includes('high') ? 'high' : (spec.efforts[spec.efforts.length - 1] || ''));
@@ -99,10 +106,11 @@
     return [`${ek}:${spec?.id || primary.model}`, []];
   }
   function activeDroidFallback(p, target) {
+    if (target.channel !== 'cli' || target.engine === 'droid') return null;
     return findFallbackEntry(p, target)[1].find(c => c && c.enabled !== false && c.engine === 'droid') || null;
   }
   function syncFallback(p, target, enabled) {
-    if (!target || target.engine === 'droid') return;
+    if (target?.channel !== 'cli' || target.engine === 'droid') return;
     const ek = target.engine, spec = findSpec(ek, target.model);
     const exactKey = `${ek}:${target.model}`, canonKey = `${ek}:${spec?.id || target.model}`;
     const fbs = p.fallbacks || (p.fallbacks = {});
@@ -153,12 +161,12 @@
     const spec = findSpec(ek, target.model) || { id: target.model, label: fmtTarget(target).short, efforts: target.effort ? E4 : [] };
     const curEffRaw = effortOf(target), card = el('div', { className: 'ds-card' });
 
-    const engKeys = PRIMARY_ENGINES.filter(e => availableEngines.includes(e) || e === ek);
+    const available = k => k === 'native' || availableEngines.includes(k);
+    const engKeys = PRIMARY_ENGINES.filter(e => available(e) || e === ek);
     if (!engKeys.includes(ek)) engKeys.unshift(ek);
-    if (!engKeys.length) engKeys.push(...PRIMARY_ENGINES);
     card.append(el('div', { className: 'ds-block' }, el('div', { className: 'ds-block-lbl' }, '引擎'),
       el('div', { className: 'ds-chips' }, ...engKeys.map(k => {
-        const miss = PRIMARY_ENGINES.includes(k) && !availableEngines.includes(k);
+        const miss = PRIMARY_ENGINES.includes(k) && !available(k);
         const btn = el('button', { type: 'button', className: k === ek ? 'ds-chip is-on' : 'ds-chip' },
           dot(ENG[k]?.brand || 'agy'), ENG[k]?.label || k, miss ? el('span', { className: 'ds-chip-meta' }, '未装') : '');
         btn.addEventListener('click', () => {
@@ -190,7 +198,7 @@
     }
     card.append(modBlock);
 
-    if (PRIMARY_ENGINES.includes(ek) && spec.efforts.length) {
+    if (ek !== 'native' && PRIMARY_ENGINES.includes(ek) && spec.efforts.length) {
       const efforts = curEffRaw && !spec.efforts.includes(curEffRaw) ? [...spec.efforts, curEffRaw] : spec.efforts;
       const curEff = efforts.includes(curEffRaw) ? curEffRaw : '';
       card.append(el('div', { className: 'ds-block' }, el('div', { className: 'ds-block-lbl' }, '推理档位'),
@@ -251,7 +259,7 @@
   }
 
   window.__COCKPIT_DISPATCH_CATALOG__ = {
-    SKIP_WHY, ROLES, DEFAULT_SEAT_POOL, el, dot, findSpec,
+    SKIP_WHY, ROLES, DEFAULT_SEAT_POOL, el, dot, engKeyOf, findSpec,
     activeDroidFallback, syncFallback, fmtTarget, renderTargetEditor, renderDroidCard,
   };
 })();

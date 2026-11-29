@@ -23,7 +23,7 @@ SCHEMA_VERSION = 1
 ROLE_READ_ONLY = {"scout": True, "standard": False, "deep": False, "expert": False, "panel": True}
 ENGINES = ("agy", "codex", "droid", "grok", "pi")
 CHANNELS = ("cli", "invoke_subagent", "swarm")
-NATIVE_MODELS = ("flash_lite", "flash", "inherit", "pro")
+NATIVE_MODELS = ("flash", "inherit", "pro")
 MAX_QUOTA_AGE_SEC = 300
 MAX_PANEL_COUNT = 12
 _LOCK, _REAL_WHICH = threading.Lock(), shutil.which
@@ -49,17 +49,11 @@ def _target(engine, model, effort="", channel="cli", **extras):
     return dict(channel=channel, engine=engine, model=model, effort=effort, **extras)
 
 def default_policy():
-    primaries = {
-        "scout": _target("agy", "hydrogen", "high"),
-        "standard": _target("agy", "neon", "high"),
-        "deep": _target("agy", "hydrogen", "high"),
-        "expert": _target("agy", "hydrogen", "xhigh"),
-    }
-    roles = {name: dict(read_only=ROLE_READ_ONLY[name], primary=primary) for name, primary in primaries.items()}
+    primaries = {"scout": "flash", "standard": "inherit", "deep": "pro", "expert": "pro"}
+    roles = {name: dict(read_only=ROLE_READ_ONLY[name], primary=_target("agy", model, channel="invoke_subagent"))
+             for name, model in primaries.items()}
     roles["panel"] = dict(read_only=True, seats=[
-        _target("agy", "neon", "xhigh", enabled=True),
-        _target("agy", "carbon", "high", enabled=True),
-        _target("agy", "opus", "high", enabled=True),
+        _target("agy", model, channel="invoke_subagent", enabled=True) for model in ("pro", "inherit", "flash")
     ])
     fallback_specs = {"agy": ("hydrogen", "neon", "carbon", "opus"), "codex": ("sol", "astra")}
     return dict(schema_version=SCHEMA_VERSION, revision=1, enabled=True, external_enabled=True,

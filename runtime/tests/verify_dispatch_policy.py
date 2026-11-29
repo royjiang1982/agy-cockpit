@@ -276,12 +276,13 @@ class DispatchPolicyTests(unittest.TestCase):
 
     @patch.object(quota, "find_cli_binary", return_value="/mock/droid")
     @patch.object(quota, "_quota_for_model", return_value=dict(rem_frac=0, reset_ts=0))
-    def test_missing_file_fallback_matches_cockpit_default_policy(self, _snapshot, _find):
+    def test_missing_file_acp_fallback_matches_cockpit_policy_with_explicit_acp(self, _snapshot, _find):
         self.assertFalse(self.path.exists())
-        policy = cockpit.default_policy()
+        policy = cockpit.load_policy(self.path)["policy"]
         caps = {"available_engines": ["droid"]}
         models = cockpit.dispatch_models
         missing = self.path.with_name("no-cache")
+        self.assertEqual(cockpit.resolve_role("scout", policy, caps, state_path=missing)["channel"], "invoke_subagent")
         for family in ("hydrogen", "neon", "carbon", "opus"):
             base = models._AGY_DEFAULTS[family]
             for suffix in ("", "low", "medium", "high", "xhigh", "max", "ultra"):

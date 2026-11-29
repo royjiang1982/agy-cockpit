@@ -78,6 +78,7 @@ class DispatchPolicyTests(DispatchFixture):
             (("roles", "scout", "primary"), "engine", "custom"),
             (("roles", "scout", "primary"), "channel", "shell"),
             (("roles", "scout", "primary"), "effort", "highest"),
+            (("roles", "scout", "primary"), "model", "flash_lite"),
             (("roles", "panel", "seats", 0), "enabled", "false"),
             (("fallbacks",), "unknown:model", []),
         ]:
@@ -92,7 +93,7 @@ class DispatchPolicyTests(DispatchFixture):
 
     def test_model_safety(self):
         p = dp.default_policy()
-        target = p["roles"]["scout"]["primary"]
+        p["roles"]["scout"]["primary"] = target = dp._target("agy", "hydrogen")
         for model in ("x; y", "x & y", "x|y", "x`foo`", "x$(foo)", "x\x00", "x\n", "x\rfoo",
                       "x/../z", "/bin/bash", "usr/bin/bash", "x --model y", "x > y", "x(y)",
                       "x" * 82, "x\\path", "https://host/model"):
@@ -119,7 +120,7 @@ class DispatchPolicyTests(DispatchFixture):
             })
             probe.assert_not_called()
 
-    def test_path_probe_and_safe_native_fallbacks(self):
+    def test_missing_policy_uses_native_primaries_without_cli(self):
         caps = dp.probe_capabilities(self.state_path)
         self.assertEqual(caps["available_engines"], [])
         all_roles = dp.resolve_all(capabilities=caps, policy_path=self.policy_path)
@@ -127,10 +128,14 @@ class DispatchPolicyTests(DispatchFixture):
             "scout": ("research", "flash"), "standard": ("self", "inherit"),
             "deep": ("self", "pro"), "expert": ("self", "pro"),
         }.items():
-            self.assertEqual((all_roles[role]["type"], all_roles[role]["model"]), expected)
+            selected = all_roles[role]
+            self.assertEqual((selected["type"], selected["model"]), expected)
+            self.assertEqual((selected["channel"], selected["engine"], selected["effort"], selected["reason"]),
+                             ("invoke_subagent", "agy", "", "primary"))
         self.assertTrue(all_roles["panel"]["blind_isolated"])
-        self.assertEqual([(s["type"], s["model"], s["read_only"]) for s in all_roles["panel"]["seats"]],
-                         [("research", "flash", True)] * 3)
+        self.assertEqual(all_roles["panel"]["channel"], "invoke_subagent")
+        self.assertEqual([(s["engine"], s["type"], s["model"], s["effort"], s["reason"]) for s in all_roles["panel"]["seats"]],
+                         [("agy", "research", model, "", "primary") for model in ("pro", "inherit", "flash")])
         self.assertFalse(self.policy_path.exists())
         dp_off = dict(dp.default_policy(), enabled=False)
         self.assertEqual(dp.resolve_role("scout", dp_off, caps),
@@ -167,12 +172,14 @@ class DispatchPolicyTests(DispatchFixture):
 
     def test_role_permissions_and_public_panel_seat(self):
         p = dict(dp.default_policy(), external_enabled=False, allow_swarm=True)
-        cli = p["roles"]["scout"]["primary"].copy()
+        cli = dp._target("agy", "hydrogen", "high")
         self_target = dict(cli, channel="invoke_subagent", model="pro", effort="")
         research = dict(self_target, model="flash")
         swarm = dict(self_target, channel="swarm", model="Gemini 4 Pro (High)")
         p["roles"]["scout"]["primary"] = self_target
         p["roles"]["standard"]["primary"] = research
+        for role in ("deep", "expert"):
+            p["roles"][role]["primary"] = cli.copy()
         p["roles"]["panel"]["seats"] = [swarm, research, dict(cli, enabled=False)]
         caps = {"available_engines": ["agy", "codex"]}
         dp.validate_policy(p)
@@ -301,7 +308,7 @@ class DispatchPolicyTests(DispatchFixture):
         self.assertEqual(caps["quota"]["agy"]["pct"], 0)
         p = dp.default_policy()
         p["fallbacks"] = {}  # Isolate AGY quota-family checks from Droid fallback chains.
-        primary = p["roles"]["scout"]["primary"]
+        p["roles"]["scout"]["primary"] = primary = dp._target("agy", "hydrogen")
         names = {
             "gemini": ("gemini-4-orchestrator", "Neon High", "argon", "Carbon (Medium)", "hydrogen", "Flash"),
             "3p": ("claude-4", "Opus High", "Sonnet", "Haiku"),

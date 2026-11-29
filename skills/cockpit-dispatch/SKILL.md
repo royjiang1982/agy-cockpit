@@ -16,7 +16,7 @@ description: >-
 
 ## 执行与结果
 
-`cli` 用常驻包装器（禁用 `agy -p` 派单，内部配额探测除外）：
+`cli` 用常驻包装器（`sa-agy` 仅用于显式配置的 AGY ACP；禁用 `agy -p` 派单，内部配额探测除外）：
 
 ```bash
 PLUGIN_BIN=~/.gemini/config/plugins/agy-cockpit/runtime/bin
@@ -37,7 +37,10 @@ effort 为空省略对应参数。Pi 仅识别受支持的 effort 后缀，显�
 
 **正文** ≤8,000 B 只读 stdout；有 `完整报告：<path>.md` 只 `read_file` 该文件一次。除上述 Pi 例外，禁为取正文或 ID 翻 `.jsonl`；仅异常/断线排障查末行。发布失败看 stderr，无可靠 ID 不猜。
 
-- `invoke_subagent`：`TypeName`/`Model` 取解析的 `type`/`model`（`research`/`self`；`flash_lite`/`flash`/`inherit`/`pro`）。可并发多个 `research` 做独立席。
+- `invoke_subagent`（AGY 内置）：`Model` 取解析的 `model`，只允许 `flash` / `inherit` / `pro`，禁用 `flash_lite`。
+  - 只读用 `TypeName="research"`，可并发多个 `research` 做独立席。
+  - 可写（解析为 `self`）优先用 `define_subagent(EnableWriteTools=True, EnableSubagentTools=False)` 硬禁孙代理，再以定义的类型名作为 `TypeName` 调用 `invoke_subagent`。
+  - 同任务用 `send_message(Recipient=<原conversationId>)` 续接，不重新派单；派出后挂 `schedule(DurationSeconds=300, TimerCondition="any")` 防漏唤醒。
 - `swarm` 仅策略显式 `allow_swarm: true`：先 `swarm(action:"models", all:true)` 核实模型；并行编辑用 `workspace:"share"`，取回产物后 `swarm(action:"kill", name:...)`。
 - 运维、调试及手挂守卫见 [README](../../README.md#runtime-operations)。
 

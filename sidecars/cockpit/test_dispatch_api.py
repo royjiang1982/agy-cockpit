@@ -74,7 +74,8 @@ class DispatchAPITests(DispatchFixture):
         self.assertEqual(status, 200)
         self.assertEqual(body["policy"]["revision"], 1)
         self.assertEqual(body["capabilities"], capabilities)
-        self.assertEqual(body["resolved"]["deep"]["channel"], "cli")
+        self.assertEqual((body["resolved"]["deep"]["channel"], body["resolved"]["deep"]["reason"]),
+                         ("invoke_subagent", "primary"))
         status, html, _ = self.request("GET", "/")
         self.assertEqual(status, 200)
         self.assertIn(self.headers["X-Cockpit-CSRF"].encode(), html)
@@ -309,3 +310,79 @@ class DispatchAPITests(DispatchFixture):
                 env=dict(os.environ, NODE_OPTIONS=""), capture_output=True, text=True, timeout=10,
             )
             self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_drawer_switches_agy_channels_and_saves_native_seat_without_droid(self):
+        assets = Path(__file__).resolve().parent
+        policy = dispatch_policy.default_policy()
+        # An ACP Flash seat must not consume the native Flash slot in the add-seat pool.
+        policy["roles"]["panel"]["seats"][-1] = dict(channel="cli", engine="agy", model="flash", effort="high", enabled=True)
+        script = r"""
+const assert = require('node:assert/strict');
+const { join } = require('node:path');
+let policy = JSON.parse(process.argv[2]);
+const posts = [];
+class Element {
+  constructor(tag) { Object.assign(this, {tag, children: [], handlers: {}, dataset: {}}); }
+  setAttribute(key, value) { this[key] = value; }
+  append(...kids) { this.children.push(...kids); }
+  replaceChildren(...kids) { this.children = kids; }
+  addEventListener(key, listener) { this.handlers[key] = listener; }
+  get textContent() { return this.children.map(k => k.textContent ?? k).join(''); }
+  set textContent(value) { this.replaceChildren(value); }
+  click() { this.handlers.click({ stopPropagation() {} }); }
+  showModal() { this.open = true; }
+  focus() {}
+}
+const trigger = new Element('button'), body = new Element('body');
+global.document = { body, createElement: tag => new Element(tag), querySelector: () => null,
+  getElementById: id => id === 'dispatchSettingsBtn' ? trigger : null };
+global.location = { search: '', protocol: 'http:' };
+global.window = { location };
+global.setTimeout = () => 0;
+global.fetch = async (url, opts) => {
+  if (opts.method === 'POST') {
+    assert.equal(url, '/api/dispatch-policy');
+    const payload = JSON.parse(opts.body);
+    posts.push(payload);
+    policy = { ...payload, revision: policy.revision + 1 };
+  }
+  return { ok: true, json: async () => ({ policy, capabilities: { available_engines: ['agy', 'droid'] } }) };
+};
+for (const file of ['dispatch_drawer.catalog.js', 'dispatch_drawer.js']) require(join(process.argv[1], file));
+const drain = () => new Promise(resolve => setImmediate(resolve));
+const nodes = root => [root, ...root.children.filter(k => k instanceof Element).flatMap(nodes)];
+const click = (text, prefix = false) => {
+  const match = nodes(body).find(k => k.tag === 'button' && (prefix ? k.textContent.startsWith(text) : k.textContent === text));
+  assert.ok(match, `missing button: ${text}`);
+  match.click();
+};
+const assertNative = () => {
+  assert.deepEqual(nodes(body).filter(k => k.className?.startsWith('ds-chip ') || k.className === 'ds-chip')
+    .map(k => k.textContent), ['AGY 内置', 'AGY ACP', 'Flash', '跟随主模型', 'Pro']);
+  assert.doesNotMatch(body.textContent, /推理档位|回退到 Droid|flash[_ ]?lite|风险/i);
+};
+(async () => {
+  trigger.click(); await drain();
+  click('快搜侦察', true); assertNative();
+  click('AGY ACP'); await drain();
+  assert.deepEqual(posts.at(-1).roles.scout.primary, { channel: 'cli', engine: 'agy', model: 'hydrogen', effort: 'high' });
+  assert.match(body.textContent, /推理档位.*回退到 Droid/s);
+  assert.doesNotMatch(body.textContent, /flash[_ ]?lite|风险|未装/i);
+  assert.ok(!nodes(body).some(k => k.role === 'alert' && !k.hidden));
+  click('AGY 内置'); await drain(); assertNative();
+  click('跟随主模型'); await drain();
+  assert.deepEqual(posts.at(-1).roles.scout.primary, { channel: 'invoke_subagent', engine: 'agy', model: 'inherit', effort: '' });
+  click('✕'); click('多方会审', true); click('+ 添加席位'); assertNative();
+  assert.equal(nodes(body).filter(k => k.className === 'ds-chip is-on').at(-1).textContent, 'Flash');
+  click('保存'); await drain();
+  assert.deepEqual(posts.at(-1).roles.panel.seats.at(-1),
+    { channel: 'invoke_subagent', engine: 'agy', model: 'flash', effort: '', enabled: true });
+  assert.equal(posts.length, 4);
+  assert.deepEqual(posts.at(-1).fallbacks, posts[0].fallbacks);
+})().catch(err => { console.error(err); process.exitCode = 1; });
+"""
+        result = subprocess.run(
+            ["node", "-e", script, str(assets), json.dumps(policy)], cwd=self.root,
+            env=dict(os.environ, NODE_OPTIONS=""), capture_output=True, text=True, timeout=10,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
