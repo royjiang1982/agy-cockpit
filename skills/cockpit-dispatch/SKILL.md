@@ -14,6 +14,9 @@ description: >-
 - `--role panel` 默认独立盲审（`--blind` 兼容保留；仅用户明确要求同板互看讨论时加 `--no-blind`）。盲审时，单席 Swarm 独立执行（`swarm_execution="single"`）；多席 Swarm 按 `order` 串行（`"serial"`），逐席 add → 收取该席结论 → kill，确认回收才开下一席，不传前席结果，避免共享板串扰。盲审降级到 Swarm 也遵守该隔离规则。无席则 `blind_isolated=false`，报停。
 - `--count N`（1–12，仅 panel）将首选和备选均不可用的席记入 `skipped_seats`、顺延，不足用内置只读补齐；省略则按序返回所有启用席，不可用直接落 `builtin_fallback`，空列表不补。
 - `mode=panel` 按每席自身 `channel` / `fallbacks` 执行，不用外层 `channel` 派单；独立席可并发，多席非盲 Swarm 须显式加 `--no-blind` 才能并发共享板（`shared_swarm_board`）。按解析值执行，不猜模型或静默升贵。预检不可用/未启动失败才顺序降级；启动后失败/断线先核对 `git status`，优先原会话，禁把已写任务当新单重发。
+- **并发与写入边界**：按真实依赖拆单，不按 Wave 机械等待。以下场景默认同回合并发：多路只读侦察、修改路径互不重叠的模块，或上游核心代码/契约已落盘仅剩补测/回归时的下游改造。
+  - **路径不相交**：可直接在同工作区并发；各自任务书限定允许文件与定点检查命令（避开同时跑抢锁/抢端口的全量构建或全仓测试），并在 `Skip` 标明并发席位负责的路径防误报；主代理按各自授权路径核对 `git diff`。
+  - **路径重叠或重型构建**：改用隔离工作区（Swarm / `invoke_subagent` 用 `workspace:"share"`，CLI 通道由主代理按全局规范建临时 `worktree`），或退回串行；销毁隔离工作区前先合回改动。
 
 ## 执行与结果
 
@@ -42,7 +45,7 @@ effort 为空省略对应参数。Pi 仅识别受支持的 effort 后缀，显�
   - 优先用 `define_subagent(EnableWriteTools=True, EnableSubagentTools=False)` 保留命令执行能力、硬禁孙代理，再以定义的类型名作为 `TypeName` 调用 `invoke_subagent`，可并发多个独立席。
   - `read_only: true` 须在任务书明禁写、改、删文件，只运行授权的只读命令。
   - 同任务用 `send_message(Recipient=<原conversationId>)` 续接，不重新派单；派出后挂 `schedule(DurationSeconds=300, TimerCondition="any")` 防漏唤醒。
-- `resolve.py` 返回 `channel:"swarm"` 即授权主代理调用 Swarm：先 `swarm(action:"models", all:true)` 核实精确模型 ID，再 `swarm(action:"add", ...)`；`read_only: true` 须在任务书明禁写、改、删文件。取回结论后立即 `swarm(action:"kill", name:...)`；多任务默认串行，确认上一任务的 worker 全部回收后再开下一任务。非盲并行编辑用 `workspace:"share"`。
+- `resolve.py` 返回 `channel:"swarm"` 即授权主代理调用 Swarm：先 `swarm(action:"models", all:true)` 核实精确模型 ID，再 `swarm(action:"add", ...)`；`read_only: true` 须在任务书明禁写、改、删文件。取回结论后立即 `swarm(action:"kill", name:...)`；仅盲审或互不相关任务（防共享板串扰）须串行回收，同一任务的非盲并行子任务可并发，有写冲突或独立构建需求时用 `workspace:"share"`（`kill` 前先合回改动）。
 - 运维、调试及手挂守卫见 [README](../../README.md#runtime-operations)。
 
 ## 任务书 Schema
