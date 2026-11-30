@@ -1593,8 +1593,8 @@
         <div class="kpi-label">
           <span>缓存命中</span>
         </div>
-        <div class="kpi-val mono c-dim" id="heroHitLatest">--%</div>
-        <div class="kpi-sub mono">累计 <strong class="c-dim" id="heroHitCum">--%</strong></div>
+        <div class="kpi-val mono c-dim" id="heroHitCum">--%</div>
+        <div class="kpi-sub mono">本轮 <strong class="c-dim" id="heroHitLatest">--%</strong></div>
       </div>
       <svg class="kpi-ring" viewBox="0 0 36 36" aria-hidden="true">
         <circle class="ring-track" cx="18" cy="18" r="14" />
@@ -3604,10 +3604,10 @@
     document.getElementById('heroCtxUsed').textContent = '-- / --';
     document.getElementById('ringCtxCache').setAttribute('stroke-dasharray', '0 100');
     document.getElementById('ringCtxIn').setAttribute('stroke-dasharray', '0 100');
-    document.getElementById('heroHitLatest').className = 'kpi-val mono c-dim';
-    document.getElementById('heroHitLatest').textContent = '--%';
-    document.getElementById('heroHitCum').className = 'c-dim';
+    document.getElementById('heroHitCum').className = 'kpi-val mono c-dim';
     document.getElementById('heroHitCum').textContent = '--%';
+    document.getElementById('heroHitLatest').className = 'c-dim';
+    document.getElementById('heroHitLatest').textContent = '--%';
     document.getElementById('ringHit').setAttribute('stroke-dasharray', '0 100');
     document.getElementById('heroTpsLatest').textContent = '--';
     document.getElementById('heroTpsAvg').className = 'c-dim';
@@ -3783,14 +3783,14 @@
       ringCtxCacheEl.setAttribute('stroke-dasharray', `${cachePctOfLimit.toFixed(2)} 100`);
       ringCtxInEl.setAttribute('stroke-dasharray', `${totCtxPct.toFixed(2)} 100`);
 
-      const hCls = hitClass(lt.hit_pct);
-      document.getElementById('heroHitLatest').className = 'kpi-val mono ' + kpiValClass(hCls);
-      document.getElementById('heroHitLatest').textContent = hit(lt);
-      document.getElementById('heroHitCum').className = kpiValClass(hitClass(cum.hit_pct));
+      const hCls = hitClass(cum.hit_pct);
+      document.getElementById('heroHitCum').className = 'kpi-val mono ' + kpiValClass(hCls);
       document.getElementById('heroHitCum').textContent = hit(cum);
+      document.getElementById('heroHitLatest').className = kpiValClass(hitClass(lt.hit_pct));
+      document.getElementById('heroHitLatest').textContent = hit(lt);
       const ringHitEl = document.getElementById('ringHit');
       ringHitEl.setAttribute('class', 'ring-fill ' + hCls);
-      ringHitEl.setAttribute('stroke-dasharray', `${Math.min(100, lt.hit_pct).toFixed(1)} 100`);
+      ringHitEl.setAttribute('stroke-dasharray', `${Math.min(100, Number(cum.hit_pct) || 0).toFixed(1)} 100`);
 
       document.getElementById('heroTpsLatest').innerHTML =
         `<span class="${kpiValClass(tpsClass(lt.tps))}">${metric(lt.tps, 1, 't')}</span>`;
