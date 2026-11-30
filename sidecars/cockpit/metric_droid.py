@@ -8,8 +8,22 @@ from pricing import calc_call_cost, canonical_model_label, estimate_source, mode
 from metric_rates import speed, split
 from metric_logs import _conserve, _reconcile_costs
 from droid_acp_fallback import acp_metrics, supplement_acp
+from subagent_labels import clamp_task_label, extract_prompt_title_info, is_injected_user_message
 
 _FAILED_OUTCOMES = {"error", "aborted", "failed", "model_request_rejected"}
+
+
+def _droid_user_text(msg) -> str:
+    content = msg.get("content")
+    if isinstance(content, str):
+        return content
+    if not isinstance(content, list):
+        return ""
+    return "\n".join(
+        block["text"] for block in content
+        if isinstance(block, dict) and block.get("type") in ("text", "input_text")
+        and isinstance(block.get("text"), str) and not is_injected_user_message(block["text"])
+    )
 
 
 def allocate_tokens(total, weights):
@@ -39,6 +53,9 @@ def read_droid(src, raw_path, jsonl_path, mtime):
     rejected = set()
     reported_turns = 0
     first_turn_ts = None
+    session_title = ""
+    saw_user_prompt = False
+    prompt_title, prompt_title_explicit = "", False
     if "tokenUsage" in obj:
         tu = obj.get("tokenUsage") or {}
         raw_inp = int(tu.get("inputTokens") or 0)
@@ -85,9 +102,18 @@ def read_droid(src, raw_path, jsonl_path, mtime):
                     except Exception:
                         continue
                     msg = lo.get("message") or {}
+                    if lo.get("type") == "session_start":
+                        title = str(lo.get("title") or "").strip()
+                        if title.casefold() != "new session":
+                            session_title = clamp_task_label(title)
                     latest_stamp = parse_iso_ts(lo.get("timestamp")) or latest_stamp
                     turn_id = lo.get("turnId") or msg.get("turnId")
                     if msg.get("role") == "user":
+                        if not saw_user_prompt:
+                            user_text = _droid_user_text(msg)
+                            if not is_injected_user_message(user_text):
+                                saw_user_prompt = True
+                                prompt_title, prompt_title_explicit = extract_prompt_title_info(user_text)
                         open_turn, first_call, latest_model = None, None, model
                     if turn_id:
                         if open_turn is not None and turn_id != open_turn:
@@ -165,6 +191,8 @@ def read_droid(src, raw_path, jsonl_path, mtime):
         return acp_metrics(src)
 
 
+    if not prompt_title and session_title:
+        prompt_title, prompt_title_explicit = session_title, False
     turns = list(turn_rows.values()) or [(event_ts, model)] * reported_turns
     prompt = inp + cache
     hit_pct = (cache * 100.0 / prompt) if prompt > 0 else None
@@ -210,6 +238,8 @@ def read_droid(src, raw_path, jsonl_path, mtime):
         "model": m_disp,
         "calls": calls,
         "prompt": prompt,
+        "prompt_title": prompt_title,
+        "prompt_title_explicit": prompt_title_explicit,
         "in": raw_inp, "cache_write": cw, "turns": len(turns),
         "cache": cache,
         "hit_pct": hit_pct,

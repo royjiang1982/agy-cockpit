@@ -14,7 +14,7 @@ from analyzer import (
 )
 from cockpit_io import SUBAGENT_APP_DIRS, get_db_mtime
 from cost_schema import CostEvent
-from metric_agy import analyze_agy_transcript_fallback
+from metric_agy import analyze_agy_transcript_fallback, read_agy_db_prompt_title
 from metric_items import make_sub_item as _make_sub_item, summarize
 from metric_session import analyze_codex_thread, analyze_droid_session, analyze_grok_session, analyze_pi_session
 from pricing import MODEL_MAP, canonical_model_label, short_model_hint
@@ -48,6 +48,10 @@ def _resolve_subagent_status(st: dict, sub_running: bool | None = None, sub_err:
     if step_st in (1, 2, 8) and not has_done:
         return "running"
     return "done"
+
+
+def _session_label(label: str, st: dict, title: str, explicit: bool) -> str:
+    return choose_session_label(label, title, explicit=explicit, label_source=st.get("label_source") or "")
 
 
 def collect_subagents(
@@ -100,6 +104,8 @@ def collect_subagents(
             if db_path is not None:
                 try:
                     sub_mtime = get_db_mtime(db_path)
+                    if agent == "agy" and st.get("label_source") != "title":
+                        label = _session_label(label, st, *read_agy_db_prompt_title(db_path, sub_mtime))
                     sub_data = analyze_conversation(
                         str(db_path),
                         sub_id,
@@ -137,6 +143,8 @@ def collect_subagents(
                 fb_hint = default_model if agent == "builtin" else model_hint
                 fb = analyze_agy_transcript_fallback(fb_src, fb_hint)
                 if fb is not None and (fb["calls"] > 0 or is_parent_active):
+                    if agent == "agy":
+                        label = _session_label(label, st, fb["prompt_title"], fb["prompt_title_explicit"])
                     if fb.get("is_idle", True):
                         st["has_done_marker"] = True
                     items.append(
@@ -159,9 +167,8 @@ def collect_subagents(
         elif agent == "codex":
             c_data = analyze_codex_thread(sub_id) if not sub_id.startswith("pending-") else None
             if c_data is not None and (c_data["calls"] > 0 or is_parent_active):
-                label = choose_session_label(
-                    label, c_data.get("prompt_title") or "", explicit=bool(c_data.get("prompt_title_explicit")),
-                    label_source=st.get("label_source") or "",
+                label = _session_label(
+                    label, st, c_data.get("prompt_title", ""), c_data.get("prompt_title_explicit", False)
                 )
                 ev = c_data.get("last_task_event") or ""
                 c_mtime = float(c_data.get("mtime") or 0.0)
@@ -223,6 +230,9 @@ def collect_subagents(
         elif agent == "droid":
             d_data = analyze_droid_session(sub_id, st.get("raw_file") or "") if not sub_id.startswith("pending-") else None
             if d_data is not None and (d_data["calls"] > 0 or d_data.get("is_err") or is_parent_active):
+                label = _session_label(
+                    label, st, d_data.get("prompt_title", ""), d_data.get("prompt_title_explicit", False)
+                )
                 if not d_data.get("is_done"):
                     st["has_done_marker"] = False
                 if d_data.get("is_done"):

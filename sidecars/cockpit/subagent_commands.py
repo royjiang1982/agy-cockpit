@@ -10,7 +10,7 @@ from cockpit_io import HOME
 from droid_acp_fallback import parse_acp
 from subagent_labels import (
     CAT_PROMPT_PIPE, dispatch_paths, dispatch_patterns, extract_cli_task_label_info, extract_prompt_title,
-    prompt_file_refs,
+    prompt_file_refs, strip_heredocs,
 )
 
 RE_SA_VIEW = re.compile(rf"▶\s*(agy|codex|claude|pi|droid|grok)\s+会话\s+({UUID_PAT})(?:（([^）]+)）)?")
@@ -30,7 +30,7 @@ RE_MODEL_SHORT = re.compile(r"(?:^|\s)-m\s+([^\s\"']+)")
 RE_EFFORT_ARG = re.compile(
     r"""(?:model_reasoning_effort=['"]?([a-zA-Z0-9_-]+)['"]?|--effort\s+([a-zA-Z0-9_-]+)|(?:^|\s)-r\s+(low|medium|high|xhigh)\b)"""
 )
-RE_CAT_SPEC = re.compile(r"\bcat\s+([^\s\"')]+)")
+RE_CAT_SPEC = re.compile(r"\bcat\s+([^\s<\"')]+)")
 RE_DROID_OUT = re.compile(r">\s*([^\s;&|\"']+\.json)\b")
 
 
@@ -46,8 +46,8 @@ class Dispatch:
     label_source: str = ""
 
 
-def _read_prompt_file(cmd: str, cwd: str) -> str:
-    refs = prompt_file_refs(cmd)
+def _read_prompt_file(cmd: str, cwd: str, prog: str) -> str:
+    refs = prompt_file_refs(cmd, prog)
     if not refs:
         return ""
     for ref in refs:
@@ -68,24 +68,25 @@ def _read_prompt_file(cmd: str, cwd: str) -> str:
 
 def parse_dispatch(args: dict) -> Dispatch | None:
     cmd = str(args.get("CommandLine") or "")
-    cmd_head = cmd.split("--prompt", 1)[0]
-    stripped = cmd.lstrip()
+    clean_cmd = strip_heredocs(cmd)
+    cmd_head = clean_cmd.split("--prompt", 1)[0]
+    stripped = clean_cmd.lstrip()
     if (
         any(
             stripped.startswith(p)
             for p in ("python3", "grep", "rg", "ls", "jq", "ps ", "echo ", "PYTHONPATH=")
         )
         or (stripped.startswith("cat") and not CAT_PROMPT_PIPE.match(stripped))
-        or "--help" in cmd
+        or "--help" in clean_cmd
     ):
         return None
 
     m_cd = RE_CD_DIR.search(cmd_head)
     cwd = str(Path(args.get("Cwd") or HOME / "Dev") / (m_cd[1].strip("\"'").replace("~", str(HOME)) if m_cd else ""))
-    m_long = list(RE_MODEL_LONG.finditer(cmd))
-    m_short = list(RE_MODEL_SHORT.finditer(cmd))
+    m_long = list(RE_MODEL_LONG.finditer(clean_cmd))
+    m_short = list(RE_MODEL_SHORT.finditer(clean_cmd))
     model_hint = m_long[-1].group(1) if m_long else (m_short[-1].group(1) if m_short else "")
-    m_eff = list(RE_EFFORT_ARG.finditer(cmd))
+    m_eff = list(RE_EFFORT_ARG.finditer(clean_cmd))
     effort_hint = (m_eff[-1].group(1) or m_eff[-1].group(2) or m_eff[-1].group(3)) if m_eff else ""
 
     sa_matches = list(RE_SA_RUN.finditer(cmd_head))
@@ -123,8 +124,8 @@ def parse_dispatch(args: dict) -> Dispatch | None:
         return None
 
     if not raw_stem:
-        m_out = RE_DROID_OUT.search(cmd)
-        m_cat = RE_CAT_SPEC.search(cmd)
+        m_out = RE_DROID_OUT.search(clean_cmd)
+        m_cat = RE_CAT_SPEC.search(clean_cmd)
         if m_out:
             out_rel = m_out.group(1).replace("~", str(HOME))
             raw_stem = Path(out_rel).stem
@@ -134,7 +135,7 @@ def parse_dispatch(args: dict) -> Dispatch | None:
             for pfx in ("spec_", "spec-", "task_", "task-", "brief_", "brief-"):
                 if cat_stem.startswith(pfx) and len(cat_stem) > len(pfx):
                     cat_stem = cat_stem[len(pfx) :]
-    prompt_text = _read_prompt_file(cmd, cwd)
+    prompt_text = _read_prompt_file(cmd, cwd, prog)
     label, label_source = extract_cli_task_label_info(cmd, args, prog, raw_stem, cat_stem, prompt_text=prompt_text)
 
     resume_id: str | None = None

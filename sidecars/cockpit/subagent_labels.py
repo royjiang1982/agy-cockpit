@@ -40,10 +40,13 @@ _GENERIC_ROLES = frozenset(("subagent", "self", "research"))
 _GENERIC_CLI_WORDS = frozenset((
     "codex", "agy", "pi", "droid", "grok", "claude", "cli", "scout", "standard", "deep", "expert", "panel",
     "subagent", "agent", "worker", "task", "brief", "prompt", "run", "log", "out", "output", "tmp", "sa",
+    "astra", "sol", "opus", "neon", "hydrogen", "carbon", "flash", "pro", "gemini", "gpt",
+    "sonnet", "haiku", "xhigh", "high", "medium", "low",
 ))
 _CODEX_INJECTED_USER = re.compile(
     r"^\s*(?:# AGENTS\.md instructions\b"
-    r"|<(?:INSTRUCTIONS|environment_context|permissions instructions|user_instructions|collaboration_mode|turn_aborted)\b)",
+    r"|<(?:INSTRUCTIONS|environment_context|permissions instructions|user_instructions"
+    r"|collaboration_mode|turn_aborted|system-reminder)\b)",
     re.I,
 )
 
@@ -62,6 +65,9 @@ def is_generic_cli_label(label: str) -> bool:
 
 def is_codex_injected_user_message(text: str) -> bool:
     return not text.strip() or bool(_CODEX_INJECTED_USER.match(text))
+
+
+is_injected_user_message = is_codex_injected_user_message
 
 
 def clamp_task_label(text: str, max_chars: int = 16) -> str:
@@ -86,21 +92,71 @@ def clamp_task_label(text: str, max_chars: int = 16) -> str:
     return label if label.casefold() not in _EMPTY_WORDS else ""
 
 
-def _prompt_arg(cmd: str) -> str:
-    if "--prompt" not in cmd:
-        return ""
-    args = shlex.shlex(cmd, posix=True, punctuation_chars=True)
+_HEREDOC = re.compile(
+    r"""(?P<head><<-?\s*(?P<quote>['"]?)(?P<delimiter>[A-Za-z0-9_-]+)(?P=quote)[ \t]*\r?\n)"""
+    r"(?P<body>.*?)^[ \t]*(?P=delimiter)(?=\r?\n|$|[ \t);&|])",
+    re.M | re.S,
+)
+_SHELL_PATH = r"""("[^"\r\n]+"|'[^'\r\n]+'|[^\s)"';&|<>]+)"""
+_FILE_SUBSTITUTION = rf"(?:cat\s+|<(?!<)\s*){_SHELL_PATH}"
+_SHELL_VAR = re.compile(r"^\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))$")
+
+
+def strip_heredocs(cmd: str) -> str:
+    return _HEREDOC.sub(r"\g<head>", cmd)
+
+
+def _expand_prompt_var(cmd: str, name: str) -> str:
+    # Consume whole assignments so neither quoted values nor heredoc bodies look like assignments.
+    assignment = re.compile(
+        rf"(?<![^\s;&|()])(?P<name>[A-Za-z_][A-Za-z0-9_]*)="
+        rf'(?:(?P<wrap>"?)(?P<subst>\$\(\s*(?:cat[ \t]+{_HEREDOC.pattern}[ \t\r\n]*'
+        rf'|{_FILE_SUBSTITUTION}\s*)\))(?P=wrap)'
+        r"""|(?P<literal>"(?:\\.|[^"\\])*"|'[^']*')|[^\s;&|()]*)""",
+        re.M | re.S,
+    )
+    value = ""
+    for match in assignment.finditer(cmd):
+        if match["name"] != name:
+            continue
+        if match["body"] is not None:
+            value = match["body"].rstrip("\r\n")
+        else:
+            value = match["subst"] or (match["literal"] or "")[1:-1]
+    return value
+
+
+def _prompt_arg(cmd: str, prog: str = "") -> str:
+    args = shlex.shlex(strip_heredocs(cmd), posix=True, punctuation_chars=True)
     args.whitespace_split = True
     prompt = ""
+    short_pending = False
     try:
         for arg in args:
+            if short_pending:
+                short_pending = False
+                if not arg.startswith("-"):
+                    prompt = arg
+                    continue
             if arg == "--prompt":
                 prompt = next(args, "")
-            elif arg.startswith("--prompt="):
+            elif arg.startswith("--prompt=") or (prog != "pi" and arg.startswith("-p=")):
                 prompt = arg.partition("=")[2]
+            elif prog != "pi" and arg == "-p":
+                short_pending = True
     except ValueError:
         # Malformed shell syntax: only use a prompt already parsed in full.
         pass
+    if ref := _SHELL_VAR.fullmatch(prompt):
+        return _expand_prompt_var(cmd, ref[1] or ref[2])
+    return prompt
+
+
+def _strip_runtime_wrapper(prompt: str) -> str:
+    prompt = prompt.replace("<USER_REQUEST>", "").replace("</USER_REQUEST>", "")
+    prefix = re.match(r"^\s*你是被派出的子代理[^\r\n]*(?:\r\n?|\n)", prompt)
+    if prefix and prompt[prefix.end():].strip():
+        return prompt[prefix.end():]
     return prompt
 
 
@@ -130,6 +186,7 @@ def _inline(prompt: str, *names: str) -> str:
 
 
 def _raw_explicit_title(prompt: str) -> str:
+    prompt = _strip_runtime_wrapper(prompt)
     return _section(prompt, "title", "标题", "任务标题", "任务名") or _inline(
         prompt, "任务名", "任务标题", "title"
     )
@@ -140,6 +197,7 @@ def _explicit_title(prompt: str) -> str:
 
 
 _DISPATCH_HEADER = re.compile(r"^\s*(?:【被派出子代理[^】]*】|被派出子代理[^\r\n]*)\s*")
+_SAFETY_LINE = re.compile(r"^(?:(?:安全须知|只读限制|红线|禁令|注意)[：:]\s*)?(?:严禁|禁止|不得|请勿|不要|切勿|不允许)")
 _PARENS = re.compile(r"[（(][^()（）]*[）)]")
 _PATH = re.compile(
     r"(?<![\w/])(?:https?://[^\s，。]+|(?:[.~]?/)[A-Za-z0-9._/-]+)"
@@ -158,12 +216,18 @@ def _first_line(prompt: str) -> str:
 
 
 def _goal_label(prompt: str) -> str:
+    prompt = _strip_runtime_wrapper(prompt)
     head = _DISPATCH_HEADER.match(prompt)
-    goal = _section(prompt, "goal", "目标", "任务目标") or _inline(prompt, "问题", "目标", "任务目标")
+    goal = _section(prompt, "goal", "目标", "任务目标", "问题", "任务") or _inline(
+        prompt, "问题", "目标", "任务目标"
+    )
     if not goal and head:
         goal = _first_line(prompt[head.end():])
+        if _SAFETY_LINE.match(goal.lstrip()):
+            return ""
     if not goal:
         return ""
+    goal = re.sub(r"^(?:\s*(?:[-+*>]|\d+[.)])\s+)+", "", goal)
     while _PARENS.search(goal):
         goal = _PARENS.sub(" ", goal)
     goal = _PATH.sub(" ", goal.replace("`", ""))
@@ -186,6 +250,7 @@ def _goal_label(prompt: str) -> str:
 
 def extract_prompt_title_info(prompt: str) -> tuple[str, bool]:
     """Return a label only for a prompt with a structured title or goal."""
+    prompt = _strip_runtime_wrapper(prompt)
     if title := _explicit_title(prompt):
         return title, True
     return _goal_label(prompt), False
@@ -195,8 +260,7 @@ def extract_prompt_title(prompt: str) -> str:
     return extract_prompt_title_info(prompt)[0]
 
 
-_SHELL_PATH = r"""("[^"\r\n]+"|'[^'\r\n]+'|[^\s)"';&|<>]+)"""
-_PROMPT_SUBSTITUTION = re.compile(rf"\$\(\s*(?:cat\s+|<(?!<)\s*){_SHELL_PATH}\s*\)")
+_PROMPT_SUBSTITUTION = re.compile(rf"\$\(\s*{_FILE_SUBSTITUTION}\s*\)")
 _CAT_PROMPT_PIPE = rf"\bcat\s+{_SHELL_PATH}\s*\|(?!\|)"
 CAT_PROMPT_PIPE = re.compile(_CAT_PROMPT_PIPE)
 _PROMPT_STDIN = re.compile(rf"{_CAT_PROMPT_PIPE}|(?<!<)<(?!<)\s*(?!\(){_SHELL_PATH}")
@@ -209,8 +273,8 @@ _PROMPT_HINT = re.compile(r"任务书|\b(?:brief|prompt|task|spec)\b", re.I)
 _PROMPT_FILENAME = re.compile(r"brief|prompt|task|spec", re.I)
 
 
-def prompt_file_refs(cmd: str) -> list[str]:
-    prompt = _prompt_arg(cmd)
+def prompt_file_refs(cmd: str, prog: str = "") -> list[str]:
+    prompt = _prompt_arg(cmd, prog)
     refs = _PROMPT_SUBSTITUTION.findall(prompt)
     if not extract_prompt_title(prompt):
         has_hint = _PROMPT_HINT.search(prompt)
@@ -221,8 +285,9 @@ def prompt_file_refs(cmd: str) -> list[str]:
                 continue
             if has_hint or ref.removeprefix("./").startswith(("/tmp/", "tmp/")) or _PROMPT_FILENAME.search(filename):
                 refs.append(ref)
-    refs.extend(_PROMPT_SUBSTITUTION.findall(cmd))
-    cmd_head = cmd.split("--prompt", 1)[0]
+    clean_cmd = strip_heredocs(cmd)
+    refs.extend(_PROMPT_SUBSTITUTION.findall(clean_cmd))
+    cmd_head = clean_cmd.split("--prompt", 1)[0]
     refs.extend(pipe or redirect for pipe, redirect in _PROMPT_STDIN.findall(cmd_head))
     return list(dict.fromkeys(ref.strip("\"'") for ref in refs))
 
@@ -235,7 +300,7 @@ def _clean_stem(stem: str) -> str:
 def extract_cli_task_label_info(
     cmd: str, args: dict, prog: str, stem: str = "", cat_stem: str = "", prompt_text: str = "",
 ) -> tuple[str, str]:
-    inline_prompt = _prompt_arg(cmd)
+    inline_prompt = _prompt_arg(cmd, prog)
     prompt = inline_prompt if extract_prompt_title(inline_prompt) else prompt_text or inline_prompt
     stem = _clean_stem(stem)
     raw_title = _raw_explicit_title(prompt)
