@@ -1667,8 +1667,8 @@
     <summary class="turns-summary">
       <span id="turnSummary">逐轮明细</span>
       <span class="cal-tabs turn-tabs" role="tablist" aria-label="逐轮指标切换">
-        <button type="button" class="cal-tab active" id="turnTabCtx" role="tab" aria-selected="true" data-turn-metric="ctx">上下文</button>
-        <button type="button" class="cal-tab" id="turnTabPrompt" role="tab" aria-selected="false" data-turn-metric="prompt">Prompt</button>
+        <button type="button" class="cal-tab" id="turnTabCtx" role="tab" aria-selected="false" data-turn-metric="ctx">上下文</button>
+        <button type="button" class="cal-tab active" id="turnTabPrompt" role="tab" aria-selected="true" data-turn-metric="prompt">Prompt</button>
         <button type="button" class="cal-tab" id="turnTabTps" role="tab" aria-selected="false" data-turn-metric="tps">TPS</button>
         <button type="button" class="cal-tab" id="turnTabTtft" role="tab" aria-selected="false" data-turn-metric="ttft">TTFT</button>
         <button type="button" class="cal-tab" id="turnTabDur" role="tab" aria-selected="false" data-turn-metric="dur">耗时</button>
@@ -2986,9 +2986,9 @@
     { key: 'dur', label: '耗时', tabId: 'turnTabDur' },
   ];
   const TURN_METRIC_KEYS = TURN_METRICS.map(m => m.key);
-  let turnMetric = safeGetStorage('sessionStorage', 'agy_turn_metric') || 'ctx';
+  let turnMetric = safeGetStorage('sessionStorage', 'agy_turn_metric') || 'prompt';
   if (turnMetric === 'out' || turnMetric === 'hit_pct') turnMetric = 'prompt';
-  if (!TURN_METRIC_KEYS.includes(turnMetric)) turnMetric = 'ctx';
+  if (!TURN_METRIC_KEYS.includes(turnMetric)) turnMetric = 'prompt';
   let latestTurnsDesc = [];
   let latestTurnPts = [];
   let turnBaseY = 84;
