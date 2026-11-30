@@ -169,8 +169,8 @@ def _section(prompt: str, *names: str) -> str:
         if line.startswith("#"):
             if active:
                 break
-            header = re.fullmatch(r"#{2,6}\s+(.+?)\s*#*", line)
-            active = bool(header and header[1].casefold() in names)
+            header = re.fullmatch(r"#{1,6}\s+(.+?)\s*#*", line)
+            active = bool(header and header[1].strip("*_ ").casefold() in names)
         elif active:
             return line
     return ""
@@ -179,16 +179,16 @@ def _section(prompt: str, *names: str) -> str:
 def _inline(prompt: str, *names: str) -> str:
     fields = "|".join(names)
     match = re.search(
-        rf"(?mi)^[ \t]*(?:(?:[-+*]|\d+[.)])[ \t]+)?[*_]*(?:{fields})[*_]*[ \t]*[:：][*_ \t]*(.+)$",
+        rf"(?mi)^[ \t]*(?:(?:#{{1,6}}|[-+*]|\d+[.)])[ \t]+)?[*_]*(?:{fields})[*_]*[ \t]*[:：][*_ \t]*(.+)$",
         prompt,
     )
-    return match[1] if match else ""
+    return re.sub(r"\s+#+\s*$", "", match[1]) if match else ""
 
 
 def _raw_explicit_title(prompt: str) -> str:
     prompt = _strip_runtime_wrapper(prompt)
     return _section(prompt, "title", "标题", "任务标题", "任务名") or _inline(
-        prompt, "任务名", "任务标题", "title"
+        prompt, "任务名", "任务标题", "标题", "title"
     )
 
 
@@ -196,8 +196,13 @@ def _explicit_title(prompt: str) -> str:
     return clamp_task_label(_raw_explicit_title(prompt))
 
 
-_DISPATCH_HEADER = re.compile(r"^\s*(?:【被派出子代理[^】]*】|被派出子代理[^\r\n]*)\s*")
-_SAFETY_LINE = re.compile(r"^(?:(?:安全须知|只读限制|红线|禁令|注意)[：:]\s*)?(?:严禁|禁止|不得|请勿|不要|切勿|不允许)")
+_DISPATCH_HEADER = re.compile(r"^\s*(?:#{1,6}\s+)?[*_]*(?:【被派出子代理[^】]*】|被派出子代理[^\r\n]*)\s*")
+_SAFETY_LINE = re.compile(r"^(?:(?:安全须知|只读限制|红线|禁令|注意)[：:]|(?:严禁|禁止|不得|请勿|不要|切勿|不允许))")
+_FRAMING_CLAUSE = re.compile(
+    r"^(?:在[^，,]*?(?:前提下|基础上|内|中)|围绕[^，,]{2,}|基于[^，,]{2,}|针对[^，,]{2,}"
+    r"|从[^，,]{2,}?出发|鉴于[^，,]{2,}|根据[^，,]{2,}|结合[^，,]{2,}|按照[^，,]{2,})[，,]\s*"
+)
+_DIRECTIVE_CLAUSE = re.compile(r"[，,]\s*(?:要求|需要|现需|请)(?:先)?(?!(?:同时|并|顺便|另外|再))(.+)")
 _PARENS = re.compile(r"[（(][^()（）]*[）)]")
 _PATH = re.compile(
     r"(?<![\w/])(?:https?://[^\s，。]+|(?:[.~]?/)[A-Za-z0-9._/-]+)"
@@ -215,17 +220,26 @@ def _first_line(prompt: str) -> str:
     return next((line for line in prompt.splitlines() if line.strip()), "")
 
 
+def _is_safety_line(line: str) -> bool:
+    clean = re.sub(r"^(?:\s*(?:[-+*>]|\d+[.)])\s+)+", "", line.strip())
+    clean = re.sub(r"[*`~_]+", "", clean).lstrip()
+    return bool(_SAFETY_LINE.match(clean))
+
+
 def _goal_label(prompt: str) -> str:
     prompt = _strip_runtime_wrapper(prompt)
     head = _DISPATCH_HEADER.match(prompt)
     goal = _section(prompt, "goal", "目标", "任务目标", "问题", "任务") or _inline(
-        prompt, "问题", "目标", "任务目标"
+        prompt, "goal", "问题", "目标", "任务目标", "任务"
     )
     if not goal and head:
-        goal = _first_line(prompt[head.end():])
-        if _SAFETY_LINE.match(goal.lstrip()):
-            return ""
-    if not goal:
+        for line in prompt[head.end():].splitlines():
+            if not line.strip() or _is_safety_line(line):
+                continue
+            if not re.match(r"^\s*#{1,6}\s", line):
+                goal = line
+            break
+    if not goal or _is_safety_line(goal):
         return ""
     goal = re.sub(r"^(?:\s*(?:[-+*>]|\d+[.)])\s+)+", "", goal)
     while _PARENS.search(goal):
@@ -237,10 +251,22 @@ def _goal_label(prompt: str) -> str:
     goal = re.sub(r"(?<=规则)\s*[/／]\s*Skill\s*文档", "", goal, flags=re.I)
     goal = goal.replace("路由解析层", "路由")
     goal = _trim(goal)
+    while framing := _FRAMING_CLAUSE.match(goal):
+        rest = _trim(goal[framing.end():])
+        if not rest:
+            break
+        goal = rest
     action = re.match(r"^对.*?(?:进行|做(?:一次)?)\s*(.+)", goal)
     if action:
         goal = action[1]
     first_clause = re.split(r"[，,：:]", goal, maxsplit=1)[0].strip()
+    if (
+        sum(11 if ch.isascii() else 20 for ch in first_clause) > 320
+        and (directive := _DIRECTIVE_CLAUSE.search(goal))
+        and len(_HAN.findall(directive[1])) >= 4
+    ):
+        goal = directive[1].strip()
+        first_clause = re.split(r"[，,：:]", goal, maxsplit=1)[0].strip()
     if len(_HAN.findall(first_clause)) >= 4:
         goal = first_clause
     goal = re.sub(r"(?<=[\u3400-\u9fff])\s+|\s+(?=[\u3400-\u9fff])", "", goal)
@@ -351,7 +377,7 @@ def format_native_label(role: str, prompt: str = "") -> str:
     if role and role.casefold() not in _GENERIC_ROLES:
         return role
     line = _first_line(prompt).lstrip()
-    if not (re.match(r"#{2,6}\s", line) or _DISPATCH_HEADER.match(line)
-            or _inline(line, "任务名", "title", "问题", "目标")):
+    if not (re.match(r"#{1,6}\s", line) or _DISPATCH_HEADER.match(line) or _is_safety_line(line)
+            or _inline(line, "任务名", "任务标题", "标题", "title", "goal", "问题", "目标", "任务目标", "任务")):
         role = clamp_task_label(line) or role
     return role or "subagent"

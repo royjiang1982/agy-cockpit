@@ -223,3 +223,40 @@ class SubagentSessionLabelTests(unittest.TestCase):
                 )
                 result = read_droid(settings, None, log, log.stat().st_mtime)
                 self.assertEqual((result["prompt_title"], result["prompt_title_explicit"]), (expected, False))
+
+    def test_heading_inline_titles_and_goals_skip_markdown_redlines(self):
+        p1 = (
+            "被派出子代理（SA_SUBAGENT=1）。你的工作目录是独立隔离的 worktree：`/tmp/wt`。\n"
+            "**红线**：严禁执行 `git pull`/`merge` 或操作主仓库目录 `/tmp/repo`；严禁放宽任何既有安全约束。\n\n"
+            "## 任务目标：落地 ADR 0003 的 P1（红叉隐藏驻留 + 明确后台指示）"
+        )
+        self.assertEqual(extract_prompt_title_info(p1), ("落地ADR 0003的P1", False))
+        self.assertEqual(extract_prompt_title_info("## 标题：路由核对"), ("路由核对", True))
+        self.assertEqual(extract_prompt_title_info("## Goal: Fix route parser"), ("Fix route parser", False))
+        self.assertEqual(extract_prompt_title_info("# 任务目标\n修复路由"), ("修复路由", False))
+
+    def test_markdown_safety_lines_are_skipped_without_crossing_headings(self):
+        self.assertEqual(extract_prompt_title_info("**红线**：严禁执行 git 操作。"), ("", False))
+        self.assertEqual(extract_prompt_title_info("- **安全须知**：不得修改宿主数据。"), ("", False))
+        review = (
+            "# 被派出子代理只读终审任务书（禁止派生子代理 · read_only: true）\n"
+            "严禁写入/修改/删除任何文件、严禁派生子代理。\n"
+            "请只读核查 Batch E 的最终修复（确保映射正确）。"
+        )
+        self.assertEqual(extract_prompt_title_info(review), ("请只读核查Batch E的最终修复", False))
+        heading_stop = "被派出子代理任务书\n**红线**：严禁写文件。\n## Anchors\n- `foo.py`"
+        self.assertEqual(extract_prompt_title_info(heading_stop), ("", False))
+
+    def test_framing_clauses_and_long_background_directive_extraction(self):
+        framed = "## 任务目标\n围绕“提升Agent工作效率”的目标，独立审查以下两份自动采集材料。"
+        self.assertEqual(extract_prompt_title_info(framed), ("独立审查以下两份自动采集材料", False))
+        nested_framed = "## 任务目标\n在隔离工作区内，在不放松安全契约的前提下，修复冷启动隐患。"
+        self.assertEqual(extract_prompt_title_info(nested_framed), ("修复冷启动隐患", False))
+        narrative = (
+            "## 任务目标\n"
+            "项目负责人 Roy Jiang 于 2026-11-30 明确拍板批准「启动与鉴权极限简化 P0–P5 完整路线」，"
+            "要求先按仓库文档治理规范落盘架构 ADR 与分阶段执行计划。"
+        )
+        self.assertEqual(extract_prompt_title_info(narrative), ("按仓库文档治理规范落盘架构ADR", False))
+        short_primary = "## 任务目标\n检查路由配置，请同时补齐单测。"
+        self.assertEqual(extract_prompt_title_info(short_primary), ("检查路由配置", False))
