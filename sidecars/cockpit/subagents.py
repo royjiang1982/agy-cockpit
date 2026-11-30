@@ -21,6 +21,7 @@ from pricing import MODEL_MAP, canonical_model_label, short_model_hint
 from subagent_commands import (RE_SA_RUN, RE_AGY_RESUME, RE_CODEX_RESUME, RE_DROID_RESUME,
                                RE_GROK_RESUME, RE_PI_RESUME)
 from subagent_discovery import discover_subagent_stubs
+from subagent_labels import choose_session_label
 from subagent_payload import _parse_step132_payload
 from swarm_subagents import finish_swarm_item, is_swarm_worker, native_stub_status, native_worker_status
 
@@ -158,6 +159,10 @@ def collect_subagents(
         elif agent == "codex":
             c_data = analyze_codex_thread(sub_id) if not sub_id.startswith("pending-") else None
             if c_data is not None and (c_data["calls"] > 0 or is_parent_active):
+                label = choose_session_label(
+                    label, c_data.get("prompt_title") or "", explicit=bool(c_data.get("prompt_title_explicit")),
+                    label_source=st.get("label_source") or "",
+                )
                 ev = c_data.get("last_task_event") or ""
                 c_mtime = float(c_data.get("mtime") or 0.0)
                 c_running = (

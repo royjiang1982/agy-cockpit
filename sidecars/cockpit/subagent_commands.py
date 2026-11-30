@@ -8,7 +8,10 @@ from pathlib import Path
 from analyzer import UUID_PAT
 from cockpit_io import HOME
 from droid_acp_fallback import parse_acp
-from subagent_labels import dispatch_paths, dispatch_patterns, extract_cli_task_label
+from subagent_labels import (
+    CAT_PROMPT_PIPE, dispatch_paths, dispatch_patterns, extract_cli_task_label_info, extract_prompt_title,
+    prompt_file_refs,
+)
 
 RE_SA_VIEW = re.compile(rf"▶\s*(agy|codex|claude|pi|droid|grok)\s+会话\s+({UUID_PAT})(?:（([^）]+)）)?")
 RE_CONV_ID = re.compile(rf'"conversation_id"\s*:\s*"({UUID_PAT})"')
@@ -40,21 +43,44 @@ class Dispatch:
     cwd: str
     raw_file: Path | None
     resume_id: str | None
+    label_source: str = ""
+
+
+def _read_prompt_file(cmd: str, cwd: str) -> str:
+    refs = prompt_file_refs(cmd)
+    if not refs:
+        return ""
+    for ref in refs:
+        path = Path(str(HOME) + ref[1:] if ref == "~" or ref.startswith("~/") else ref)
+        if not path.is_absolute():
+            path = Path(cwd) / path
+        try:
+            if not path.is_file():
+                continue
+            with path.open("rb") as stream:
+                text = stream.read(8192).decode("utf-8", errors="replace")
+        except (OSError, ValueError):
+            continue
+        if extract_prompt_title(text):
+            return text
+    return ""
 
 
 def parse_dispatch(args: dict) -> Dispatch | None:
     cmd = str(args.get("CommandLine") or "")
+    cmd_head = cmd.split("--prompt", 1)[0]
     stripped = cmd.lstrip()
     if (
         any(
             stripped.startswith(p)
-            for p in ("python3", "grep", "rg", "cat", "ls", "jq", "ps ", "echo ", "PYTHONPATH=")
+            for p in ("python3", "grep", "rg", "ls", "jq", "ps ", "echo ", "PYTHONPATH=")
         )
+        or (stripped.startswith("cat") and not CAT_PROMPT_PIPE.match(stripped))
         or "--help" in cmd
     ):
         return None
 
-    m_cd = RE_CD_DIR.search(cmd)
+    m_cd = RE_CD_DIR.search(cmd_head)
     cwd = str(Path(args.get("Cwd") or HOME / "Dev") / (m_cd[1].strip("\"'").replace("~", str(HOME)) if m_cd else ""))
     m_long = list(RE_MODEL_LONG.finditer(cmd))
     m_short = list(RE_MODEL_SHORT.finditer(cmd))
@@ -62,9 +88,15 @@ def parse_dispatch(args: dict) -> Dispatch | None:
     m_eff = list(RE_EFFORT_ARG.finditer(cmd))
     effort_hint = (m_eff[-1].group(1) or m_eff[-1].group(2) or m_eff[-1].group(3)) if m_eff else ""
 
-    sa_matches = list(RE_SA_RUN.finditer(cmd.split("--prompt", 1)[0]))
+    sa_matches = list(RE_SA_RUN.finditer(cmd_head))
+    m_res_agy = RE_AGY_RESUME.search(cmd_head)
+    m_res_codex = RE_CODEX_RESUME.search(cmd_head)
+    m_res_droid = RE_DROID_RESUME.search(cmd_head)
+    m_res_grok = RE_GROK_RESUME.search(cmd_head)
+    m_res_pi = RE_PI_RESUME.search(cmd_head)
     prog = ""
-    label = ""
+    raw_stem = ""
+    cat_stem = ""
     raw_file: Path | None = None
     if sa_matches:
         m = sa_matches[-1]
@@ -75,56 +107,49 @@ def parse_dispatch(args: dict) -> Dispatch | None:
         for pfx in ("sa-", "subagent-", "tmp-"):
             if stem.startswith(pfx) and len(stem) > len(pfx):
                 stem = stem[len(pfx) :]
-        label = stem
+        raw_stem = stem
         raw_file = Path(raw_path_str) if Path(raw_path_str).is_absolute() else (Path(cwd) / raw_path_str)
-    elif RE_DIRECT_AGY.search(cmd) or RE_AGY_RESUME.search(cmd):
+    elif RE_DIRECT_AGY.search(cmd_head) or m_res_agy:
         prog = "agy"
-    elif RE_DIRECT_CODEX.search(cmd) or RE_CODEX_RESUME.search(cmd):
+    elif RE_DIRECT_CODEX.search(cmd_head) or m_res_codex:
         prog = "codex"
-    elif RE_DIRECT_PI.search(cmd) or RE_PI_RESUME.search(cmd):
+    elif RE_DIRECT_PI.search(cmd_head) or m_res_pi:
         prog = "pi"
-    elif RE_DIRECT_DROID.search(cmd) or RE_DROID_RESUME.search(cmd):
+    elif RE_DIRECT_DROID.search(cmd_head) or m_res_droid:
         prog = "droid"
-    elif RE_DIRECT_GROK.search(cmd) or RE_GROK_RESUME.search(cmd):
+    elif RE_DIRECT_GROK.search(cmd_head) or m_res_grok:
         prog = "grok"
     else:
         return None
 
-    if not label:
+    if not raw_stem:
         m_out = RE_DROID_OUT.search(cmd)
         m_cat = RE_CAT_SPEC.search(cmd)
         if m_out:
             out_rel = m_out.group(1).replace("~", str(HOME))
-            label = Path(out_rel).stem
+            raw_stem = Path(out_rel).stem
             raw_file = Path(out_rel) if Path(out_rel).is_absolute() else (Path(cwd) / out_rel)
         elif m_cat:
             cat_stem = Path(m_cat.group(1)).stem
             for pfx in ("spec_", "spec-", "task_", "task-", "brief_", "brief-"):
                 if cat_stem.startswith(pfx) and len(cat_stem) > len(pfx):
                     cat_stem = cat_stem[len(pfx) :]
-            label = f"{prog}_{cat_stem}"
-        else:
-            label = f"{prog}-cli"
-    label = extract_cli_task_label(cmd, args, prog, label if raw_file else "", label.removeprefix(f"{prog}_") if not raw_file and label.startswith(f"{prog}_") else "")
+    prompt_text = _read_prompt_file(cmd, cwd)
+    label, label_source = extract_cli_task_label_info(cmd, args, prog, raw_stem, cat_stem, prompt_text=prompt_text)
 
     resume_id: str | None = None
-    m_res_agy = RE_AGY_RESUME.search(cmd)
-    m_res_codex = RE_CODEX_RESUME.search(cmd)
-    m_res_droid = RE_DROID_RESUME.search(cmd)
-    m_res_grok = RE_GROK_RESUME.search(cmd) if prog == "grok" else None
-    m_res_pi = RE_PI_RESUME.search(cmd) if prog == "pi" else None
     if m_res_agy:
         resume_id = m_res_agy.group(1)
     elif m_res_codex:
         resume_id = m_res_codex.group(1)
     elif m_res_droid:
         resume_id = m_res_droid.group(1)
-    elif m_res_grok:
+    elif m_res_grok and prog == "grok":
         resume_id = m_res_grok.group(1)
-    elif m_res_pi:
+    elif m_res_pi and prog == "pi":
         resume_id = m_res_pi.group(1)
 
-    return Dispatch(prog, label, model_hint, effort_hint, cwd, raw_file, resume_id)
+    return Dispatch(prog, label, model_hint, effort_hint, cwd, raw_file, resume_id, label_source)
 
 
 def _probe_raw_file(raw_file, started_at):

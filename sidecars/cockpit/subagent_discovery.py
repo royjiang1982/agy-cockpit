@@ -12,7 +12,7 @@ from analyzer import RE_INVOKE_ID, RE_PROTO_SUB_UUID
 from cockpit_io import APP_DIRS, BoundedCache, connect_readonly, dependency_signature, get_db_mtime, serialized
 from proto_wire import decode_proto, parse_proto_duration
 from subagent_commands import bind_dispatch, parse_dispatch
-from subagent_labels import format_native_label
+from subagent_labels import format_native_label, is_generic_cli_label
 from subagent_payload import _parse_step127_subagents, _parse_step132_payload
 from subagent_session_index import SessionMatcher
 from swarm_subagents import discover_swarm_stubs, merge_swarm_stub, swarm_dir_signature
@@ -80,9 +80,10 @@ def _combined_output(tlog, sout, inline_txt):
 
 
 def _new_stub(sid, agent, label, model_hint, effort_hint, status, idx, started,
-              raw_file="", *, has_done=False, has_error=False):
+              raw_file="", *, has_done=False, has_error=False, label_source=""):
     return {
         "id": sid, "agent": agent, "label": label, "model_hint": model_hint, "effort_hint": effort_hint,
+        "label_source": label_source,
         "step_status": status, "step_idx": idx, "step_ts": started, "prompt_idx": idx, "prompt_ts": started,
         "has_done_marker": has_done, "has_err_marker": has_error, "raw_file": raw_file,
     }
@@ -135,11 +136,13 @@ def _apply_cli(found, conv_id, row, args, output, sout, started, matcher):
     stub = found.get(sid)
     if stub is None:
         found[sid] = _new_stub(sid, dispatch.agent, dispatch.label, dispatch.model_hint, dispatch.effort_hint,
-                               status, idx, started, raw_file, has_done=has_done, has_error=has_err)
+                               status, idx, started, raw_file, has_done=has_done, has_error=has_err,
+                               label_source=dispatch.label_source)
         return incomplete
 
-    if stub["label"].endswith("-cli") and not dispatch.label.endswith("-cli"):
+    if is_generic_cli_label(stub["label"]) and not is_generic_cli_label(dispatch.label):
         stub["label"] = dispatch.label
+        stub["label_source"] = dispatch.label_source
     if dispatch.model_hint and not stub["model_hint"]:
         stub["model_hint"] = dispatch.model_hint
     if dispatch.effort_hint and not stub["effort_hint"]:

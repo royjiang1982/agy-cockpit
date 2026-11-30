@@ -7,6 +7,19 @@ from metric_items import add_model_usage
 from pricing import calc_call_cost, canonical_model_label, estimate_source, model_quota_family, short_model_hint
 from metric_rates import speed, split
 from metric_logs import _log_record
+from subagent_labels import extract_prompt_title_info, is_codex_injected_user_message
+
+
+def _codex_user_text(typ, pl) -> str:
+    if typ == "event_msg" and pl.get("type") == "user_message":
+        message = pl.get("message")
+        return message if isinstance(message, str) else ""
+    if typ == "response_item" and pl.get("type") == "message" and pl.get("role") == "user":
+        content = pl.get("content")
+        if isinstance(content, list):
+            return "\n".join(block["text"] for block in content if isinstance(block, dict)
+                             and block.get("type") in ("input_text", "text") and isinstance(block.get("text"), str))
+    return ""
 
 
 def read_codex(rollout, mtime):
@@ -30,6 +43,8 @@ def read_codex(rollout, mtime):
     gen_dur = 0.0
     last_req_ts: float | None = None
     last_task_event = ""
+    saw_user_prompt = False
+    prompt_title, prompt_title_explicit = "", False
     saw_modern = False
     task_serial = 0
     event_positions: list[tuple[int, int]] = []
@@ -49,6 +64,11 @@ def read_codex(rollout, mtime):
             ts = parse_iso_ts(obj.get("timestamp"))
             typ = obj.get("type")
             pl = obj.get("payload") or {}
+            if not saw_user_prompt:
+                user_text = _codex_user_text(typ, pl)
+                if not is_codex_injected_user_message(user_text):
+                    saw_user_prompt = True
+                    prompt_title, prompt_title_explicit = extract_prompt_title_info(user_text)
             if typ == "turn_context":
                 if pl.get("model"):
                     model = str(pl["model"])
@@ -175,6 +195,8 @@ def read_codex(rollout, mtime):
         "cost_events": cost_events,
         "per_model": list(per_model_map.values()),
         "last_task_event": last_task_event,
+        "prompt_title": prompt_title,
+        "prompt_title_explicit": prompt_title_explicit,
         "mtime": mtime,
     }
     return res

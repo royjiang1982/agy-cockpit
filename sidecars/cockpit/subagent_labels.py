@@ -15,7 +15,9 @@ def dispatch_patterns(uuid_pat: str) -> tuple[re.Pattern[str], ...]:
             r"""("[^"\r\n]+"|'[^'\r\n]+'|[^\s"';&|]+)"""
         ),
         re.compile(rf"""\b(?:agy|sa-agy)["']?\s+--conversation\s+({uuid_pat})"""),
-        re.compile(rf"""\b(?:codex\s+exec\s+resume|sa-codex["']?\s+resume)\s+({uuid_pat})"""),
+        re.compile(
+            rf"""\b(?:codex\s+exec\s+resume|sa-codex["']?(?=\s)[^\r\n]*?\s(?:resume|--conversation))\s+({uuid_pat})"""
+        ),
         re.compile(rf"""\b(?:droid\s+exec|sa-droid)\b["']?(?=\s).*?\s-s\s+({uuid_pat})"""),
         re.compile(rf"""\b(?:grok|sa-grok)\b["']?(?=\s).*?\s(?:-r|--resume|-s|--session-id)\s+({uuid_pat})"""),
         re.compile(rf"""\b(?:pi|sa-pi)\b["']?(?=\s).*?\s(?:-s|--session)\s+({uuid_pat})"""),
@@ -35,10 +37,31 @@ _EMPTY_WORDS = frozenset((
 _ACTION_ONLY = frozenset(("修复", "完成", "补齐", "优化", "实现", "排查", "fix", "review", "implement", "check", "investigate"))
 _TRAILING = re.compile(r"(?:\b(?:and|or|of|in|for|to|with|the)|[与和及的并且以把将从向])$", re.I)
 _GENERIC_ROLES = frozenset(("subagent", "self", "research"))
+_GENERIC_CLI_WORDS = frozenset((
+    "codex", "agy", "pi", "droid", "grok", "claude", "cli", "scout", "standard", "deep", "expert", "panel",
+    "subagent", "agent", "worker", "task", "brief", "prompt", "run", "log", "out", "output", "tmp", "sa",
+))
+_CODEX_INJECTED_USER = re.compile(
+    r"^\s*(?:# AGENTS\.md instructions\b"
+    r"|<(?:INSTRUCTIONS|environment_context|permissions instructions|user_instructions|collaboration_mode|turn_aborted)\b)",
+    re.I,
+)
 
 
 def _trim(text: str) -> str:
     return re.sub(r"^[\W_]+|[\W_]+$", "", text)
+
+
+def is_generic_cli_label(label: str) -> bool:
+    clean = _trim(label).casefold()
+    return not clean or all(
+        token in _GENERIC_CLI_WORDS or re.fullmatch(r"[rvp]?\d+", token)
+        for token in re.split(r"[-_\s]+", clean)
+    )
+
+
+def is_codex_injected_user_message(text: str) -> bool:
+    return not text.strip() or bool(_CODEX_INJECTED_USER.match(text))
 
 
 def clamp_task_label(text: str, max_chars: int = 16) -> str:
@@ -106,13 +129,17 @@ def _inline(prompt: str, *names: str) -> str:
     return match[1] if match else ""
 
 
-def _explicit_title(prompt: str) -> str:
-    return clamp_task_label(_section(prompt, "title", "标题")) or clamp_task_label(
-        _inline(prompt, "任务名", "title")
+def _raw_explicit_title(prompt: str) -> str:
+    return _section(prompt, "title", "标题", "任务标题", "任务名") or _inline(
+        prompt, "任务名", "任务标题", "title"
     )
 
 
-_DISPATCH_HEADER = re.compile(r"^\s*【被派出子代理[^】]*】\s*")
+def _explicit_title(prompt: str) -> str:
+    return clamp_task_label(_raw_explicit_title(prompt))
+
+
+_DISPATCH_HEADER = re.compile(r"^\s*(?:【被派出子代理[^】]*】|被派出子代理[^\r\n]*)\s*")
 _PARENS = re.compile(r"[（(][^()（）]*[）)]")
 _PATH = re.compile(
     r"(?<![\w/])(?:https?://[^\s，。]+|(?:[.~]?/)[A-Za-z0-9._/-]+)"
@@ -132,7 +159,7 @@ def _first_line(prompt: str) -> str:
 
 def _goal_label(prompt: str) -> str:
     head = _DISPATCH_HEADER.match(prompt)
-    goal = _section(prompt, "goal", "目标") or _inline(prompt, "问题", "目标")
+    goal = _section(prompt, "goal", "目标", "任务目标") or _inline(prompt, "问题", "目标", "任务目标")
     if not goal and head:
         goal = _first_line(prompt[head.end():])
     if not goal:
@@ -157,9 +184,47 @@ def _goal_label(prompt: str) -> str:
     return label if label.casefold() not in _ACTION_ONLY else ""
 
 
-def extract_prompt_title(prompt: str) -> str:
+def extract_prompt_title_info(prompt: str) -> tuple[str, bool]:
     """Return a label only for a prompt with a structured title or goal."""
-    return _explicit_title(prompt) or _goal_label(prompt)
+    if title := _explicit_title(prompt):
+        return title, True
+    return _goal_label(prompt), False
+
+
+def extract_prompt_title(prompt: str) -> str:
+    return extract_prompt_title_info(prompt)[0]
+
+
+_SHELL_PATH = r"""("[^"\r\n]+"|'[^'\r\n]+'|[^\s)"';&|<>]+)"""
+_PROMPT_SUBSTITUTION = re.compile(rf"\$\(\s*(?:cat\s+|<(?!<)\s*){_SHELL_PATH}\s*\)")
+_CAT_PROMPT_PIPE = rf"\bcat\s+{_SHELL_PATH}\s*\|(?!\|)"
+CAT_PROMPT_PIPE = re.compile(_CAT_PROMPT_PIPE)
+_PROMPT_STDIN = re.compile(rf"{_CAT_PROMPT_PIPE}|(?<!<)<(?!<)\s*(?!\(){_SHELL_PATH}")
+_PROMPT_FILE_REFERENCE = re.compile(
+    r"""(?P<quote>["'`])(?P<quoted>[^"'`\r\n]+\.(?:md|txt))(?P=quote)"""
+    r"""|(?<![\w./~-])(?P<bare>(?:[.~]?/)?[\w.-]+(?:/[\w.-]+)*\.(?:md|txt))(?![\w/-]|\.\w)""",
+    re.I,
+)
+_PROMPT_HINT = re.compile(r"任务书|\b(?:brief|prompt|task|spec)\b", re.I)
+_PROMPT_FILENAME = re.compile(r"brief|prompt|task|spec", re.I)
+
+
+def prompt_file_refs(cmd: str) -> list[str]:
+    prompt = _prompt_arg(cmd)
+    refs = _PROMPT_SUBSTITUTION.findall(prompt)
+    if not extract_prompt_title(prompt):
+        has_hint = _PROMPT_HINT.search(prompt)
+        for match in _PROMPT_FILE_REFERENCE.finditer(prompt):
+            ref = match["quoted"] or match["bare"]
+            filename = PurePath(ref).name
+            if filename.casefold() in {"readme.md", "agents.md"}:
+                continue
+            if has_hint or ref.removeprefix("./").startswith(("/tmp/", "tmp/")) or _PROMPT_FILENAME.search(filename):
+                refs.append(ref)
+    refs.extend(_PROMPT_SUBSTITUTION.findall(cmd))
+    cmd_head = cmd.split("--prompt", 1)[0]
+    refs.extend(pipe or redirect for pipe, redirect in _PROMPT_STDIN.findall(cmd_head))
+    return list(dict.fromkeys(ref.strip("\"'") for ref in refs))
 
 
 def _clean_stem(stem: str) -> str:
@@ -167,24 +232,51 @@ def _clean_stem(stem: str) -> str:
     return re.sub(r"(?:[-_]r\d+)+$", "", stem, flags=re.I)
 
 
-def extract_cli_task_label(cmd: str, args: dict, prog: str, stem: str = "", cat_stem: str = "") -> str:
-    prompt = _prompt_arg(cmd)
+def extract_cli_task_label_info(
+    cmd: str, args: dict, prog: str, stem: str = "", cat_stem: str = "", prompt_text: str = "",
+) -> tuple[str, str]:
+    inline_prompt = _prompt_arg(cmd)
+    prompt = inline_prompt if extract_prompt_title(inline_prompt) else prompt_text or inline_prompt
     stem = _clean_stem(stem)
-    raw_title = _section(prompt, "title", "标题") or _inline(prompt, "任务名", "title")
+    raw_title = _raw_explicit_title(prompt)
     title = clamp_task_label(raw_title)
     han_stem = clamp_task_label(stem) if _HAN.search(stem) else ""
     if han_stem and title and len(title) < len(_trim(raw_title)):
         title = han_stem
-    return (
-        title
-        or han_stem
-        or _goal_label(prompt)
-        or clamp_task_label(stem)
-        or clamp_task_label(str(args.get("toolSummary") or ""))
-        or clamp_task_label(cat_stem)
-        or clamp_task_label(f"{prog}-cli")
-        or "cli"
-    )
+    clean_stem = clamp_task_label(stem)
+    specific_stem = "" if is_generic_cli_label(clean_stem) else clean_stem
+    clean_cat = clamp_task_label(cat_stem)
+    specific_cat = "" if is_generic_cli_label(clean_cat) else clean_cat
+    for label, source in (
+        (title, "title"),
+        (han_stem, "han_stem"),
+        (_goal_label(prompt), "goal"),
+        (specific_stem, "stem"),
+        (clamp_task_label(str(args.get("toolSummary") or "")), "summary"),
+        (specific_cat, "cat_stem"),
+        (clean_stem or clean_cat, "generic"),
+    ):
+        if label:
+            return label, source
+    return clamp_task_label(f"{prog}-cli") or "cli", "fallback"
+
+
+def extract_cli_task_label(cmd: str, args: dict, prog: str, stem: str = "", cat_stem: str = "") -> str:
+    return extract_cli_task_label_info(cmd, args, prog, stem, cat_stem)[0]
+
+
+def choose_session_label(
+    current_label: str, session_title: str, *, explicit: bool = False, label_source: str = "",
+) -> str:
+    if not session_title or label_source == "title":
+        return current_label
+    if explicit:
+        return session_title
+    if label_source in ("han_stem", "goal"):
+        return current_label
+    if not label_source and not is_generic_cli_label(current_label) and _HAN.search(current_label):
+        return current_label
+    return session_title
 
 
 def format_native_label(role: str, prompt: str = "") -> str:
