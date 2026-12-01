@@ -7,7 +7,7 @@
 
   const {
     SKIP_WHY, ROLES, DEFAULT_SEAT_POOL, el, dot, engKeyOf, findSpec,
-    activeDroidFallback, syncFallback, fmtTarget, renderTargetEditor, renderDroidCard,
+    fmtTarget, renderTargetEditor,
   } = C;
 
   const endpoint = '/api/dispatch-policy';
@@ -35,8 +35,6 @@
   document.body.append(drawer);
 
   const avail = () => saved?.capabilities?.available_engines || [];
-  const hasDroid = () => avail().includes('droid');
-  const canFallbackToDroid = target => hasDroid() && target.channel === 'cli' && target.engine !== 'droid';
   const seatEntries = p => (p.roles.panel.seats || [])
     .map((seat, rawIndex) => ({ seat, rawIndex }))
     .filter(({ seat }) => seat && seat.enabled !== false);
@@ -114,19 +112,11 @@
   }
 
   function renderRoleDetail(p, role) {
-    const cur = p.roles[role].primary, activeFb = activeDroidFallback(p, cur);
-    const kids = [renderTargetEditor(p, cur, {
+    return [renderTargetEditor(p, p.roles[role].primary, {
       availableEngines: avail(),
       onChange: next => { p.roles[role].primary = next; commit(); },
       onOptCommit: () => commit(false),
     })];
-    if (canFallbackToDroid(cur)) {
-      kids.push(renderDroidCard(cur, {
-        enabled: Boolean(activeFb), activeEntry: activeFb,
-        onToggle: on => { syncFallback(p, cur, on); commit(); },
-      }));
-    }
-    return kids;
   }
 
   function renderPanelList(p) {
@@ -168,7 +158,7 @@
       const sameSeat = (a, b) => a.channel === b.channel && engKeyOf(a) === engKeyOf(b) && modelKey(a) === modelKey(b);
       const nextSeat = DEFAULT_SEAT_POOL.find(c => available(c) && !seats.some(s => sameSeat(s, c)))
         || DEFAULT_SEAT_POOL.find(available);
-      go({ type: 'new-seat', seat: { ...nextSeat, enabled: true }, fbEnabled: Boolean(activeDroidFallback(p, nextSeat)) });
+      go({ type: 'new-seat', seat: { ...nextSeat, enabled: true } });
     });
     kids.push(addBtn);
     return kids;
@@ -179,29 +169,20 @@
     if (!isNew && !entries[index]) { view = { type: 'panel' }; return renderPanelList(p); }
     const rawIndex = isNew ? -1 : entries[index].rawIndex;
     const target = isNew ? draftSeat : entries[index].seat;
-    const activeFb = activeDroidFallback(p, target);
-    const fbOn = isNew ? Boolean(view.fbEnabled) : Boolean(activeFb);
     const kids = [renderTargetEditor(p, target, {
       availableEngines: avail(),
       onChange: next => {
-        if (isNew) { view = { type: 'new-seat', seat: { ...next, enabled: true }, fbEnabled: Boolean(activeDroidFallback(p, next)) }; render(); return; }
+        if (isNew) { view = { type: 'new-seat', seat: { ...next, enabled: true } }; render(); return; }
         const copy = (p.roles.panel.seats || []).map(s => ({ ...s }));
         copy[rawIndex] = { ...next, enabled: true };
         p.roles.panel.seats = copy; commit();
       },
       onOptCommit: () => commit(false),
     })];
-    if (canFallbackToDroid(target)) {
-      kids.push(renderDroidCard(target, {
-        enabled: fbOn, activeEntry: activeFb,
-        onToggle: on => { if (isNew) { view = { ...view, fbEnabled: on }; render(); } else { syncFallback(p, target, on); commit(); } },
-      }));
-    }
     if (isNew) {
       const saveBtn = el('button', { type: 'button', className: 'ds-primary-btn' }, '保存');
       saveBtn.addEventListener('click', () => {
         p.roles.panel.seats = [...(p.roles.panel.seats || []).map(s => ({ ...s })), { ...draftSeat, enabled: true }];
-        if (canFallbackToDroid(draftSeat)) syncFallback(p, draftSeat, fbOn);
         go({ type: 'panel' }); commit(false);
       });
       kids.push(saveBtn);

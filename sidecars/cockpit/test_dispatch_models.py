@@ -131,17 +131,27 @@ class DispatchModelsTests(DispatchFixture):
             ("custom-agy", "", ""),
         ):
             with self.subTest(model=model, effort=effort):
-                p["fallbacks"] = {f"agy:{model}": [dp._target("droid", "fixture-model", "same")]}
+                p["fallbacks"] = {f"agy:{model}": [dp._target("grok", "fixture-model", "same")]}
                 p["roles"]["scout"]["primary"] = dp._target("agy", model, effort)
-                route = dp.resolve_role("scout", p, {"available_engines": ["droid"]})
-                self.assertEqual((route["engine"], route["effort"], route["reason"]), ("droid", expected, "fallback"))
+                route = dp.resolve_role("scout", p, {"available_engines": ["grok"]})
+                self.assertEqual((route["engine"], route["effort"], route["reason"]), ("grok", expected, "fallback"))
+
+    def test_droid_primary_resolves_model_and_effort(self):
+        self.codex_cache.write_text(json.dumps({"models": [{"slug": "gpt-6.4-sol"}]}))
+        p = dp.default_policy()
+        for effort, expected in (("same", "xhigh"), ("low", "low")):
+            with self.subTest(effort=effort):
+                p["roles"]["scout"]["primary"] = dp._target("droid", "sol", effort)
+                route = dp.resolve_role("scout", dp.validate_policy(p), {"available_engines": ["droid"]})
+                self.assertEqual((route["channel"], route["engine"], route["model"], route["effort"], route["reason"]),
+                                 ("cli", "droid", "gpt-6.4-sol", expected, "primary"))
 
     def test_offline_droid_family_uses_concrete_fallback(self):
         p = dp.default_policy()
         p["roles"]["scout"]["primary"] = dp._target("droid", "sol")
-        p["fallbacks"] = {"droid:gpt-6.2-sol": [dp._target("agy", "pro", channel="invoke_subagent")]}
-        route = dp.resolve_role("scout", p, {"available_engines": []})
-        self.assertEqual((route["model"], route["reason"]), ("pro", "fallback"))
+        p["fallbacks"] = {"droid:gpt-6.2-sol": [dp._target("agy", "pro", "same", channel="invoke_subagent")]}
+        route = dp.resolve_role("scout", dp.validate_policy(p), {"available_engines": []})
+        self.assertEqual((route["model"], route["effort"], route["reason"]), ("pro", "xhigh", "fallback"))
 
     def test_explicit_codex_version_does_not_use_default_versions_fallback(self):
         p = dp.default_policy()
@@ -170,13 +180,13 @@ class DispatchModelsTests(DispatchFixture):
         p = dp.default_policy()
         p["roles"]["deep"]["primary"] = {"channel": "cli", "engine": "codex", "model": "sol", "effort": "high"}
         p["roles"]["standard"]["primary"] = {"channel": "cli", "engine": "agy", "model": "neon", "effort": "medium"}
-        p["fallbacks"]["codex:sol"] = [{"channel": "cli", "engine": "droid", "model": "sol", "effort": "same", "enabled": True}]
-        caps = {"available_engines": ["agy", "codex", "droid"], "quota": {"codex": {"fresh": True, "pct": 0}}}
+        p["fallbacks"]["codex:sol"] = [dp._target("grok", "grok", "same", enabled=True)]
+        caps = {"available_engines": ["agy", "codex", "grok"], "quota": {"codex": {"fresh": True, "pct": 0}}}
         self.assertEqual(dp.resolve_role("standard", p, caps)["model"], "gemini-4.5-neon-medium")
         deep = dp.resolve_role("deep", p, caps)
         self.assertEqual((deep["engine"], deep["model"], deep["effort"]), ("codex", "gpt-6.4-sol", "high"))
-        deep_fb = dp.resolve_role("deep", p, {"available_engines": ["agy", "droid"]})
-        self.assertEqual((deep_fb["engine"], deep_fb["model"], deep_fb["effort"]), ("droid", "gpt-6.4-sol", "high"))
+        deep_fb = dp.resolve_role("deep", p, {"available_engines": ["agy", "grok"]})
+        self.assertEqual((deep_fb["engine"], deep_fb["model"], deep_fb["effort"]), ("grok", "grok-5.1", "high"))
 
     def test_codex_model_discovery_prefers_app_server_rpc_and_caches_failure(self):
         self.codex_cache.write_text(json.dumps({"models": [{"slug": "gpt-6.6-sol"}]}))

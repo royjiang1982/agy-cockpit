@@ -55,6 +55,7 @@ class DispatchPolicyTests(DispatchFixture):
 
     def test_defaults_and_immutable_role_permissions(self):
         p = dp.default_policy()
+        self.assertEqual(p["fallbacks"], {})
         self.assertEqual(dp.validate_policy(p), p)
         self.assertEqual({k: v["read_only"] for k, v in p["roles"].items()}, dp.ROLE_READ_ONLY)
         del p["roles"]["scout"]["read_only"]  # The v2 design's original JSON omitted this derived field.
@@ -67,11 +68,21 @@ class DispatchPolicyTests(DispatchFixture):
 
     def test_legacy_policy_is_normalized_on_read_and_migrated_on_save(self):
         policy = dict(dp.default_policy(), revision=3, codex_fast=False)
-        legacy = dict(policy, quota_fallback=dict(enabled=True, threshold_pct=5))
+        policy["roles"]["deep"]["primary"] = dp._target("codex", "gpt-6.2-sol")
+        native = dp._target("agy", "inherit", channel="invoke_subagent")
+        swarm = dp._target("agy", "neon", channel="swarm")
+        policy["fallbacks"] = {"codex:sol": [swarm, native], "agy:opus": []}
+        droid = dp._target("droid", "sol", "same", enabled=True)
+        legacy = dict(policy, quota_fallback=dict(enabled=True, threshold_pct=5), fallbacks={
+            **policy["fallbacks"], "codex:gpt-6.2-sol": [droid],
+            "codex:sol": [swarm, dict(droid, enabled=False), native],
+        })
         raw = json.dumps(legacy)
         self.policy_path.write_text(raw)
         self.assertEqual(dp.load_policy(self.policy_path),
                          dict(policy=policy, exists=True, degraded=False, read_only_warning=None))
+        route = dp.resolve_role("deep", capabilities={"available_engines": ["droid"]}, policy_path=self.policy_path)
+        self.assertEqual((route["engine"], route["model"], route["reason"]), ("agy", "inherit", "fallback"))
         self.assertEqual(self.policy_path.read_text(), raw)
         saved = dp.save_policy(legacy, expected_revision=3, policy_path=self.policy_path)
         self.assertEqual(saved, dict(policy, revision=4))
@@ -153,9 +164,10 @@ class DispatchPolicyTests(DispatchFixture):
     def test_disabled_or_unavailable_cli_skips_model_resolution(self):
         p = dp.default_policy()
         p["roles"]["deep"]["primary"] = dp._target("codex", "sol", "high")
-        p["fallbacks"]["codex:sol"].append(dp._target("agy", "inherit", channel="invoke_subagent"))
+        p["fallbacks"]["codex:sol"] = [dp._target("grok", "grok", "same"),
+                                       dp._target("agy", "inherit", channel="invoke_subagent")]
         for external_enabled, engines, reason in (
-            (False, ["codex", "droid"], "external_disabled"),
+            (False, ["codex", "grok"], "external_disabled"),
             (True, [], "cli_unavailable"),
         ):
             with self.subTest(reason=reason), patch.object(dp.dispatch_models, "resolve_model_id") as resolve:
@@ -165,7 +177,16 @@ class DispatchPolicyTests(DispatchFixture):
                 self.assertEqual((route["channel"], route["model"], route["reason"]),
                                  ("invoke_subagent", "inherit", "fallback"))
                 self.assertEqual([(item["engine"], item["reason"]) for item in route["skipped"]],
-                                 [("codex", reason), ("droid", reason)])
+                                 [("codex", reason), ("grok", reason)])
+
+    def test_unvalidated_in_memory_policy_cannot_fall_back_to_droid(self):
+        p = dp.default_policy()
+        p["roles"]["deep"]["primary"] = dp._target("codex", "sol")
+        p["fallbacks"]["codex:sol"] = [dp._target("droid", "sol"),
+                                       dp._target("agy", "inherit", channel="invoke_subagent")]
+        route = dp.resolve_role("deep", p, {"available_engines": ["droid"]})
+        self.assertEqual((route["engine"], route["model"], route["reason"]), ("agy", "inherit", "fallback"))
+        self.assertTrue(all(item["engine"] != "droid" for item in route["fallbacks"]))
 
     def test_panel_fills_orders_after_both_skipped_and_selected_seats(self):
         p = dp.default_policy()
@@ -271,12 +292,13 @@ class DispatchPolicyTests(DispatchFixture):
 
     def test_codex_fallback_inherits_source_effort_even_when_primary_is_unavailable(self):
         p = dp.default_policy()
+        p["fallbacks"]["codex:sol"] = [dp._target("grok", "grok", "same")]
         for effort, expected in (("", "high"), ("xhigh", "xhigh")):
             with self.subTest(effort=effort):
                 p["roles"]["deep"]["primary"] = dp._target("codex", "sol", effort)
-                resolved = dp.resolve_role("deep", p, {"available_engines": ["droid"]})
+                resolved = dp.resolve_role("deep", p, {"available_engines": ["grok"]})
                 self.assertEqual((resolved["engine"], resolved["effort"], resolved["reason"]),
-                                 ("droid", expected, "fallback"))
+                                 ("grok", expected, "fallback"))
 
     def test_routing_ignores_quota_but_preserves_ordered_enabled_fallbacks(self):
         depleted = dict(pct=0, fresh=True)
@@ -285,16 +307,16 @@ class DispatchPolicyTests(DispatchFixture):
                 p = dp.default_policy()
                 p["roles"]["deep"]["primary"] = dp._target(engine, model, "high")
                 p["fallbacks"][f"{engine}:{model}"] = [
-                    dp._target("droid", "disabled", "same", enabled=False),
-                    dp._target("droid", "first", "same", enabled=True),
-                    dp._target("droid", "second", "low", enabled=True),
+                    dp._target("grok", "disabled", "same", enabled=False),
+                    dp._target("grok", "first", "same", enabled=True),
+                    dp._target("grok", "second", "low", enabled=True),
                 ]
-                caps = dict(available_engines=[engine, "droid"], quota={"codex": depleted}, agy_quota={"3p": depleted})
+                caps = dict(available_engines=[engine, "grok"], quota={"codex": depleted}, agy_quota={"3p": depleted})
                 route = dp.resolve_role("deep", p, caps)
                 self.assertEqual((route["engine"], route["reason"]), (engine, "primary"))
-                route = dp.resolve_role("deep", p, dict(caps, available_engines=["droid"]))
+                route = dp.resolve_role("deep", p, dict(caps, available_engines=["grok"]))
                 self.assertEqual((route["engine"], route["model"], route["effort"], route["reason"]),
-                                 ("droid", "first", "high", "fallback"))
+                                 ("grok", "first", "high", "fallback"))
                 self.assertEqual(route["fallbacks"][0]["model"], "second")
                 self.assertEqual([item["reason"] for item in route["skipped"]],
                                  ["cli_unavailable", "candidate_disabled"])

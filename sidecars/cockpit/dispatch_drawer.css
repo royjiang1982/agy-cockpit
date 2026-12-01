@@ -108,7 +108,6 @@
 .ds-item-click { cursor: pointer; user-select: none; }
 .ds-item.is-dis { cursor: default; opacity: .56; }
 .ds-item:hover:not(.is-dis) { background: color-mix(in srgb, var(--text) 2.5%, transparent); }
-.ds-fb-sub { font-size: 9.5px; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ds-item-desc { font-size: 9.5px; line-height: 1.35; color: var(--dim); }
 
 /* Detail editor blocks */

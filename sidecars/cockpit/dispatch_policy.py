@@ -52,11 +52,9 @@ def default_policy():
     roles["panel"] = dict(read_only=True, seats=[
         _target("agy", model, channel="invoke_subagent", enabled=True) for model in ("pro", "inherit", "flash")
     ])
-    fallback_specs = {"agy": ("hydrogen", "neon", "carbon", "opus"), "codex": ("sol", "astra")}
     return dict(schema_version=SCHEMA_VERSION, revision=1, enabled=True, external_enabled=True,
                 allow_swarm=False, codex_fast=True,
-                roles=roles, fallbacks={f"{engine}:{model}": [_target("droid", model, "same", enabled=True)]
-                                       for engine, models in fallback_specs.items() for model in models})
+                roles=roles, fallbacks={})
 
 def _fields(obj, required, optional=()):
     if not isinstance(obj, dict) or not set(required) <= obj.keys() or obj.keys() - set(required) - set(optional):
@@ -79,7 +77,7 @@ def _validate_target(target, allow_enabled=False):
     if "enabled" in target:
         _bool(target["enabled"])
 def validate_policy(payload):
-    """Validate a complete v1 policy and discard its retired quota setting."""
+    """Validate a complete v1 policy and discard retired quota and Droid fallbacks."""
     switches = ("enabled", "external_enabled", "allow_swarm", "codex_fast")
     _fields(payload, ("schema_version", "revision", "roles", "fallbacks", *switches), ("quota_fallback",))
     if type(payload["schema_version"]) is not int or payload["schema_version"] != SCHEMA_VERSION:
@@ -105,14 +103,17 @@ def validate_policy(payload):
     fallbacks = payload["fallbacks"]
     if not isinstance(fallbacks, dict):
         raise ValueError("fallbacks must be an object")
+    active_fallbacks = {}
     for key, targets in fallbacks.items():
         engine, sep, model = key.partition(":") if isinstance(key, str) else ("", "", "")
         if not sep or engine not in ENGINES or not valid_model(model) or not isinstance(targets, list):
             raise ValueError("invalid fallback key or list")
         for target in targets:
             _validate_target(target, allow_enabled=True)
-    policy = dict(payload, roles=roles,
-                  fallbacks={key: [dict(target) for target in targets] for key, targets in fallbacks.items()})
+        retained = [dict(target) for target in targets if target["engine"] != "droid"]
+        if retained or not targets:
+            active_fallbacks[key] = retained
+    policy = dict(payload, roles=roles, fallbacks=active_fallbacks)
     policy.pop("quota_fallback", None)
     return policy
 
@@ -221,6 +222,8 @@ def _resolve_target(primary, name, policy, caps, state_path, *, read_only):
     inherited_effort = resolve_effective_effort(raw_model, effort, engine=source_engine)
     available, skipped = [], []
     for i, target in enumerate([primary, *chain]):
+        if i > 0 and target["engine"] == "droid":
+            continue
         candidate = dict(target, effort=inherited_effort) if target["effort"] == "same" else target
         result, why = _selection(candidate, policy, caps, state_path, read_only=read_only)
         if result is None:

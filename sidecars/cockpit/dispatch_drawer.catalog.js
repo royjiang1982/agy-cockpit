@@ -1,7 +1,7 @@
 (() => {
   'use strict';
 
-  const PRIMARY_ENGINES = ['native', 'swarm', 'agy', 'codex', 'grok'];
+  const PRIMARY_ENGINES = ['native', 'swarm', 'agy', 'codex', 'grok', 'droid'];
   const ENG = {
     native: { label: 'AGY 内置', brand: 'native' },
     swarm: { label: 'AGY Swarm', brand: 'swarm' },
@@ -31,6 +31,16 @@
     fam('opus', 'Opus', E4M, /^opus$|^claude-opus-[\d.-]+(?:-[a-z]+)?$/, 'claude', 'Claude'),
     fam('sonnet', 'Sonnet', E4M, /^sonnet$|^claude-sonnet-[\d.-]+(?:-[a-z]+)?$/, 'claude', 'Claude'),
   ];
+  const CODEX_MODELS = [
+    fam('sol', 'Sol', E6, /^sol$|^gpt-[\d.]+-sol$/, 'codex', 'GPT'),
+    fam('astra', 'Astra', E6, /^astra$|^gpt-[\d.]+-astra$/, 'codex', 'GPT'),
+    fam('terra', 'Terra', E6, /^terra$|^gpt-[\d.]+-terra$/, 'codex', 'GPT'),
+    fam('luna', 'Luna', E5, /^luna$|^gpt-[\d.]+-luna$/, 'codex', 'GPT'),
+  ];
+  const GROK_MODELS = [
+    fam('grok', 'Grok', E4, /^grok$|^grok-[\d.]+$/, 'grok', 'Grok'),
+    fam('grok-fast', 'Grok Fast', E4, /^grok-fast$|^grok-[\d.]+-(?:build-)?fast$/, 'grok', 'Grok'),
+  ];
   const CATALOG = {
     native: [
       fam('flash', 'Flash', [], /^flash$/),
@@ -39,16 +49,9 @@
     ],
     agy: AGY_MODELS,
     swarm: AGY_MODELS,
-    codex: [
-      fam('sol', 'Sol', E6, /^sol$|^gpt-[\d.]+-sol$/),
-      fam('astra', 'Astra', E6, /^astra$|^gpt-[\d.]+-astra$/),
-      fam('terra', 'Terra', E6, /^terra$|^gpt-[\d.]+-terra$/),
-      fam('luna', 'Luna', E5, /^luna$|^gpt-[\d.]+-luna$/),
-    ],
-    grok: [
-      fam('grok', 'Grok', E4, /^grok$|^grok-[\d.]+$/),
-      fam('grok-fast', 'Grok Fast', E4, /^grok-fast$|^grok-[\d.]+-(?:build-)?fast$/),
-    ],
+    codex: CODEX_MODELS,
+    grok: GROK_MODELS,
+    droid: [...CODEX_MODELS, ...AGY_MODELS, ...GROK_MODELS],
   };
 
   const t = (engine, model, effort = '', channel = 'cli', extra = {}) => ({ channel, engine, model, effort, ...extra });
@@ -60,6 +63,7 @@
     t('codex', 'astra', 'xhigh', 'cli', { enabled: true }),
     t('grok', 'grok', 'xhigh', 'cli', { enabled: true }),
     t('codex', 'sol', 'xhigh', 'cli', { enabled: true }),
+    t('droid', 'astra', 'xhigh', 'cli', { enabled: true }),
   ];
 
   const el = (tag, attrs = {}, ...kids) => {
@@ -83,75 +87,9 @@
       : (spec.efforts.includes('high') ? 'high' : (spec.efforts[spec.efforts.length - 1] || ''));
     return ek === 'swarm' ? t('agy', spec.id, eff, 'swarm', extra) : t(ek, spec.id, eff, 'cli', extra);
   };
-  const droidFallbackFor = primary => {
-    const id = findSpec(primary.engine, primary.model)?.id || String(primary.model || '').toLowerCase();
-    return t('droid', id, 'same', 'cli', { enabled: true });
-  };
-  function findFallbackEntry(p, primary) {
-    const ek = primary.engine, spec = findSpec(ek, primary.model), fbs = p.fallbacks || {};
-    for (const k of [primary.model, spec?.id].filter(Boolean).map(v => `${ek}:${v}`)) {
-      if (k in fbs) return [k, fbs[k] || []];
-    }
-    if (spec) {
-      const eff = effortOf(primary);
-      let fallbackMatch = null;
-      for (const [k, chain] of Object.entries(fbs)) {
-        if (!k.startsWith(ek + ':')) continue;
-        const mod = k.slice(ek.length + 1);
-        if (!spec.re.test(mod.toLowerCase())) continue;
-        const kEff = effortOf({ model: mod, effort: '' });
-        if (!kEff || !eff || kEff === eff) return [k, chain || []];
-        if (!fallbackMatch) fallbackMatch = [k, chain || []];
-      }
-      if (fallbackMatch) return fallbackMatch;
-    }
-    return [`${ek}:${spec?.id || primary.model}`, []];
-  }
-  function activeDroidFallback(p, target) {
-    if (target.channel !== 'cli' || target.engine === 'droid') return null;
-    return findFallbackEntry(p, target)[1].find(c => c && c.enabled !== false && c.engine === 'droid') || null;
-  }
-  function syncFallback(p, target, enabled) {
-    if (target?.channel !== 'cli' || target.engine === 'droid') return;
-    const ek = target.engine, spec = findSpec(ek, target.model);
-    const exactKey = `${ek}:${target.model}`, canonKey = `${ek}:${spec?.id || target.model}`;
-    const fbs = p.fallbacks || (p.fallbacks = {});
-    const key = (exactKey !== canonKey && exactKey in fbs) ? exactKey : canonKey;
-    const base = (fbs[key] || []).filter(Boolean);
-    const droidIdx = base.findIndex(c => c.engine === 'droid');
-    if (enabled) {
-      fbs[key] = droidIdx >= 0
-        ? base.map((c, i) => (i === droidIdx ? { ...c, enabled: true } : { ...c }))
-        : [...base.map(c => ({ ...c })), { ...droidFallbackFor(target), enabled: true }];
-    } else if (droidIdx >= 0) {
-      fbs[key] = base.map(c => (c.engine === 'droid' ? { ...c, enabled: false } : { ...c }));
-    } else {
-      fbs[key] = [...base.map(c => ({ ...c })), { ...droidFallbackFor(target), enabled: false }];
-    }
-    if (key === canonKey && enabled) {
-      const targetEff = effortOf(target), defDroid = droidFallbackFor(target);
-      const isDefaultEnabledDroid = c => c.engine === 'droid'
-        && c.enabled !== false
-        && (c.channel || 'cli') === defDroid.channel
-        && (c.effort === 'same' || (!c.effort && !targetEff) || c.effort === targetEff)
-        && (c.model === defDroid.model || Boolean(spec && spec.re.test(String(c.model || '').toLowerCase())));
-      if (fbs[canonKey].length && fbs[canonKey].every(isDefaultEnabledDroid)) {
-        for (const k of Object.keys(fbs)) {
-          if (k === canonKey) continue;
-          const matchesAlias = k === exactKey || (spec && k.startsWith(ek + ':') && spec.re.test(k.slice(ek.length + 1).toLowerCase()));
-          if (!matchesAlias) continue;
-          const kEff = effortOf({ model: k.slice(ek.length + 1), effort: '' });
-          if (k !== exactKey && kEff && kEff !== targetEff) continue;
-          const chain = (fbs[k] || []).filter(Boolean);
-          if (chain.length && chain.every(isDefaultEnabledDroid)) delete fbs[k];
-        }
-      }
-    }
-  }
   function fmtTarget(x) {
     const ek = engKeyOf(x), em = ENG[ek] || { label: ek, brand: 'agy' };
-    const spec = findSpec(ek, x.model)
-      || (ek === 'droid' ? (findSpec('codex', x.model) || findSpec('agy', x.model) || findSpec('grok', x.model)) : null);
+    const spec = findSpec(ek, x.model);
     const lbl = spec ? spec.label : String(x.model || '');
     const eff = EFF[effortOf(x)];
     const brand = ek === 'droid' || ek === 'swarm' ? em.brand
@@ -221,21 +159,8 @@
     return card;
   }
 
-  function renderDroidCard(target, { enabled, activeEntry, onToggle }) {
-    const fbCb = el('input', { type: 'checkbox', className: 'ds-switch', checked: enabled, 'aria-label': '回退到 Droid' });
-    fbCb.addEventListener('change', () => onToggle(fbCb.checked));
-    const baseFb = activeEntry || droidFallbackFor(target);
-    const fbPreview = { ...baseFb, effort: baseFb.effort === 'same' ? effortOf(target) : effortOf(baseFb) };
-    return el('div', { className: 'ds-card' },
-      el('label', { className: 'ds-item ds-item-click' },
-        el('div', { className: 'ds-row-col' },
-          el('span', { className: 'ds-lbl' }, '回退到 Droid'),
-          el('span', { className: 'ds-fb-sub' }, `→ Droid ${fmtTarget(fbPreview).text}`)),
-        fbCb));
-  }
-
   window.__COCKPIT_DISPATCH_CATALOG__ = {
     SKIP_WHY, ROLES, DEFAULT_SEAT_POOL, el, dot, engKeyOf, findSpec,
-    activeDroidFallback, syncFallback, fmtTarget, renderTargetEditor, renderDroidCard,
+    fmtTarget, renderTargetEditor,
   };
 })();

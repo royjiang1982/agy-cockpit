@@ -354,7 +354,7 @@ const click = (text, prefix = false) => {
 };
 const chips = () => nodes(body).filter(k => /^ds-chip(?: |$)/.test(k.className)).map(k => k.textContent);
 const assertNative = () => {
-  assert.deepEqual(chips(), ['AGY 内置', 'AGY Swarm', 'AGY ACP', 'Flash', '跟随主模型', 'Pro']);
+  assert.deepEqual(chips(), ['AGY 内置', 'AGY Swarm', 'AGY ACP', 'Droid', 'Flash', '跟随主模型', 'Pro']);
   assert.doesNotMatch(body.textContent, /推理档位|回退到 Droid|flash[_ ]?lite|风险/i);
 };
 (async () => {
@@ -362,10 +362,11 @@ const assertNative = () => {
   click('快搜侦察', true); assertNative();
   click('AGY ACP'); await drain();
   assert.deepEqual(posts.at(-1).roles.scout.primary, { channel: 'cli', engine: 'agy', model: 'hydrogen', effort: 'high' });
-  assert.match(body.textContent, /推理档位.*回退到 Droid/s);
-  const acpModels = chips().slice(3);
+  assert.match(body.textContent, /推理档位/);
+  assert.doesNotMatch(body.textContent, /回退到 Droid/);
+  const acpModels = chips().slice(4);
   click('AGY Swarm'); await drain();
-  assert.deepEqual(chips().slice(3), acpModels);
+  assert.deepEqual(chips().slice(4), acpModels);
   assert.doesNotMatch(body.textContent, /回退到 Droid|Codex Fast|flash[_ ]?lite|风险|未装/i);
   assert.ok(!nodes(body).some(k => k.role === 'alert' && !k.hidden));
   click('Opus'); await drain();
@@ -380,7 +381,17 @@ const assertNative = () => {
   assert.equal(posts.at(-1).allow_swarm, false);
   click('跟随主模型'); await drain();
   assert.deepEqual(posts.at(-1).roles.scout.primary, { channel: 'invoke_subagent', engine: 'agy', model: 'inherit', effort: '' });
-  click('✕'); click('多方会审', true); click('+ 添加席位'); assertNative();
+  click('Droid'); await drain();
+  assert.deepEqual(posts.at(-1).roles.scout.primary, { channel: 'cli', engine: 'droid', model: 'sol', effort: 'high' });
+  assert.deepEqual(nodes(body).filter(k => k.className === 'ds-mod-sub').map(k => k.textContent), ['GPT', 'Gemini', 'Claude', 'Grok']);
+  assert.doesNotMatch(body.textContent, /回退到 Droid|Codex Fast|flash[_ ]?lite|风险|未装/i);
+  click('Astra'); await drain();
+  click('极高'); await drain();
+  assert.deepEqual(posts.at(-1).roles.scout.primary, { channel: 'cli', engine: 'droid', model: 'astra', effort: 'xhigh' });
+  click('✕');
+  const droidRow = nodes(body).find(k => k.className === 'ds-row' && k.textContent.includes('DroidAstra · 极高'));
+  assert.ok(droidRow && nodes(droidRow).some(k => k['data-b'] === 'droid'));
+  click('多方会审', true); click('+ 添加席位'); assertNative();
   assert.equal(nodes(body).filter(k => k.className === 'ds-chip is-on').at(-1).textContent, 'Flash');
   click('保存'); await drain();
   assert.deepEqual(posts.at(-1).roles.panel.seats.at(-1),
