@@ -1608,8 +1608,8 @@
         <div class="kpi-label">
           <span title="全会话 Σ输出 / Σ有效流秒数（含思考）；极短流不代表持续速度">解码速度 TPS</span>
         </div>
-        <div class="kpi-val mono" id="heroTpsLatest">--</div>
-        <div class="kpi-sub mono">平均 <strong id="heroTpsAvg">--</strong></div>
+        <div class="kpi-val mono c-dim" id="heroTpsAvg">--</div>
+        <div class="kpi-sub mono">本轮 <strong class="c-dim" id="heroTpsLatest">--</strong></div>
       </div>
       <svg class="kpi-spark" id="sparkTps" viewBox="0 0 24 26" aria-hidden="true"></svg>
     </div>
@@ -1620,8 +1620,8 @@
         <div class="kpi-label">
           <span title="请求至首个输出 Token（可含思考，不一定是可见文字）">首 Token 延迟</span>
         </div>
-        <div class="kpi-val mono" id="heroTtftLatest">--</div>
-        <div class="kpi-sub mono">平均 <strong id="heroTtftAvg">--</strong></div>
+        <div class="kpi-val mono c-dim" id="heroTtftAvg">--</div>
+        <div class="kpi-sub mono">本轮 <strong class="c-dim" id="heroTtftLatest">--</strong></div>
       </div>
       <svg class="kpi-spark" id="sparkTtft" viewBox="0 0 24 26" aria-hidden="true"></svg>
     </div>
@@ -3609,13 +3609,16 @@
     document.getElementById('heroHitLatest').className = 'c-dim';
     document.getElementById('heroHitLatest').textContent = '--%';
     document.getElementById('ringHit').setAttribute('stroke-dasharray', '0 100');
-    document.getElementById('heroTpsLatest').textContent = '--';
-    document.getElementById('heroTpsAvg').className = 'c-dim';
+    document.getElementById('heroTpsAvg').className = 'kpi-val mono c-dim';
     document.getElementById('heroTpsAvg').textContent = '--';
+    document.getElementById('heroTpsAvg').title = '';
+    document.getElementById('heroTpsLatest').className = 'c-dim';
+    document.getElementById('heroTpsLatest').textContent = '--';
     renderSparkBars('sparkTps', [], 'tps', 200, tpsClass);
-    document.getElementById('heroTtftLatest').textContent = '--';
-    document.getElementById('heroTtftAvg').className = 'c-dim';
+    document.getElementById('heroTtftAvg').className = 'kpi-val mono c-dim';
     document.getElementById('heroTtftAvg').textContent = '--';
+    document.getElementById('heroTtftLatest').className = 'c-dim';
+    document.getElementById('heroTtftLatest').textContent = '--';
     renderSparkBars('sparkTtft', [], 'ttft', 15, ttftClass);
     const thLatestEl = document.getElementById('thLatest');
     if (thLatestEl) thLatestEl.textContent = '本轮';
@@ -3792,17 +3795,17 @@
       ringHitEl.setAttribute('class', 'ring-fill ' + hCls);
       ringHitEl.setAttribute('stroke-dasharray', `${Math.min(100, Number(cum.hit_pct) || 0).toFixed(1)} 100`);
 
-      document.getElementById('heroTpsLatest').innerHTML =
-        `<span class="${kpiValClass(tpsClass(lt.tps))}">${metric(lt.tps, 1, 't')}</span>`;
-      document.getElementById('heroTpsAvg').className = kpiValClass(tpsClass(cum.dec_tps));
-      document.getElementById('heroTpsAvg').textContent = metric(cum.dec_tps, 1, ' t/s');
+      document.getElementById('heroTpsAvg').className = 'kpi-val mono ' + kpiValClass(tpsClass(cum.dec_tps));
+      document.getElementById('heroTpsAvg').textContent = metric(cum.dec_tps, 1, 't');
       document.getElementById('heroTpsAvg').title = `全会话：${cum.streamed_calls} 次流计时，${metric(cum.tps_dur, 3, " 秒")}`;
+      document.getElementById('heroTpsLatest').className = kpiValClass(tpsClass(lt.tps));
+      document.getElementById('heroTpsLatest').textContent = metric(lt.tps, 1, ' t/s');
       renderSparkBars('sparkTps', st.turns, 'tps', 200, tpsClass);
 
-      document.getElementById('heroTtftLatest').innerHTML =
-        `<span class="${kpiValClass(ttftClass(lt.ttft))}">${metric(lt.ttft, 1, 's')}</span>`;
-      document.getElementById('heroTtftAvg').className = kpiValClass(ttftClass(cum.avg_ttft));
+      document.getElementById('heroTtftAvg').className = 'kpi-val mono ' + kpiValClass(ttftClass(cum.avg_ttft));
       document.getElementById('heroTtftAvg').textContent = metric(cum.avg_ttft, 1, 's');
+      document.getElementById('heroTtftLatest').className = kpiValClass(ttftClass(lt.ttft));
+      document.getElementById('heroTtftLatest').textContent = metric(lt.ttft, 1, 's');
       renderSparkBars('sparkTtft', st.turns, 'ttft', 15, ttftClass);
 
       // Layer 3: 2-Card Token Breakdown (Dual-Ring KPI Cards + Hover Popover)
