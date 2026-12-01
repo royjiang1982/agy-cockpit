@@ -5,7 +5,6 @@ from pathlib import Path
 import subprocess
 import threading
 
-from .acp_approvals import AcpAutoApprover
 from .acp_setup import (
     agy_server_command, configure_session, droid_server_command, grok_server_command, model_id,
 )
@@ -46,9 +45,6 @@ class AcpStream(ResidentTurn):
             is_subagent=is_subagent, tool_token=tool_token, client_name=client_name,
         )
         self.session_id = ""
-        self.approvals = AcpAutoApprover(
-            self._write, lambda: self._closed.is_set() or self._finished.is_set(), self._finish
-        )
         self._prompt_id = None
         self._active_prompts = set()
         self._steering: list[dict] = []
@@ -70,7 +66,6 @@ class AcpStream(ResidentTurn):
         return cmd
 
     def cancel(self):
-        self.approvals.cancel_all(send_cancel=not self._closed.is_set())
         if self.session_id and self._prompt_sent and not self._finished.is_set():
             self._write({"method": "session/cancel", "params": {"sessionId": self.session_id}})
 
@@ -80,7 +75,6 @@ class AcpStream(ResidentTurn):
             and not self._finished.is_set()
             and not self._closed.is_set()
             and not self.questions.waiting()
-            and not self.approvals.waiting()
         )
 
     def steer(self, message_id, text, images=()):
@@ -122,7 +116,7 @@ class AcpStream(ResidentTurn):
     WRITE_TIMEOUT = "ACP 写入超时，发送结果未确认，未自动重发"
 
     def _close_protocol(self):
-        self.approvals.cancel_all(send_cancel=False)
+        pass
 
     def _prepare_write(self, message):
         if message.get("method") == "session/prompt":
@@ -281,13 +275,6 @@ class AcpStream(ResidentTurn):
                                     ],
                                 },
                             )
-                            continue
-                        if self.agent == "agy":
-                            err = self.approvals.handle_permission(
-                                event, session_id=self.session_id, prompt_sent=self._prompt_sent
-                            )
-                            if err:
-                                self._finish(err)
                             continue
                         self._write({"id": event["id"], "result": {"outcome": {"outcome": "cancelled"}}})
                         self._finish(

@@ -1,7 +1,6 @@
 """Argument translation for the five standalone engine CLIs."""
 import argparse
 
-from .acp_approvals import resolve_agy_mode
 from .daemon_client import run_subagent_client
 from .dispatch_policy_reader import read_codex_fast
 from .pi_stream import PI_THINKING_LEVELS
@@ -134,7 +133,7 @@ def _request(parser, agent, args, positional):
     prompt = _require_prompt(parser, args.prompt, positional, agent=agent)
     if agent == "agy":
         return dict(
-            model=args.model, mode=resolve_agy_mode({"mode": args.mode}, None),
+            model=args.model, mode=str(args.mode or "").strip().lower() or "auto",
             session_id=args.conversation, prompt=prompt,
         )
 

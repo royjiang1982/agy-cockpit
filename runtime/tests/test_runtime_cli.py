@@ -71,6 +71,21 @@ def test_command_builders():
     print("PASS: command builders for codex, droid, grok, pi")
 
 
+def _check_agy_config():
+    from agent_runtime import agy_server_command
+    with isolated_runtime():
+        cmd = agy_server_command(["/test/bin/agy"])
+        assert cmd[:3] == ["/test/bin/agy", "acp", "--dangerously-skip-permissions"], cmd
+    stream = object.__new__(AgyAcpStream)
+    stream.agent, stream.session_id = "agy", "agy-1"
+    stream._rpc = Mock()
+    session = {"models": {"availableModels": [{"modelId": "gemini-4-neon-high"}]}}
+    assert stream._configure_session({"model": "gemini-4-neon", "reasoning_effort": "high"}, session) == "gemini-4-neon-high"
+    assert stream._rpc.call_args_list == [
+        call("session/set_model", {"sessionId": "agy-1", "modelId": "gemini-4-neon-high"}),
+    ], stream._rpc.call_args_list
+
+
 def cli_emission_cases():
     from agent_runtime.cli_events import CliOutput
     delta = dict(type="item.completed", delta=True, item=dict(type="agent_message", text="cumulative"))
@@ -329,6 +344,7 @@ def model_effort_cases():
     assert AgyAcpStream.model_id({"model": "gemini-4-neon", "reasoning_effort": "xhigh"}) == "gemini-4-neon-xhigh"
     _check_codex_payloads()
     _check_droid_config()
+    _check_agy_config()
     with isolated_runtime():
         _check_cli_dispatch()
     print("PASS: model:effort parsing, Codex wire payloads, Droid/Agy ACP configuration and CLI dispatch")

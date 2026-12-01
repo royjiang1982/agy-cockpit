@@ -201,14 +201,14 @@ def agy_session_new_cases():
     with isolated_runtime() as fake_home:
         assert agy_app_data_dir() == DEFAULT_AGY_APP_DATA_DIR
         assert agy_server_command(["agy"]) == [
-            "agy", "acp", "--app-data-dir", DEFAULT_AGY_APP_DATA_DIR,
+            "agy", "acp", "--dangerously-skip-permissions", "--app-data-dir", DEFAULT_AGY_APP_DATA_DIR,
         ]
         os.environ["SA_AGY_APP_DATA_DIR"] = "custom-subagent"
         assert agy_server_command(["agy"]) == [
-            "agy", "acp", "--app-data-dir", "custom-subagent",
+            "agy", "acp", "--dangerously-skip-permissions", "--app-data-dir", "custom-subagent",
         ]
         os.environ["SA_AGY_APP_DATA_DIR"] = ""
-        assert agy_server_command(["agy"]) == ["agy", "acp"]
+        assert agy_server_command(["agy"]) == ["agy", "acp", "--dangerously-skip-permissions"]
         os.environ["SA_AGY_APP_DATA_DIR"] = "../bad/path"
         assert agy_app_data_dir() == DEFAULT_AGY_APP_DATA_DIR
         os.environ["SA_AGY_APP_DATA_DIR"] = "--injected"
@@ -238,6 +238,63 @@ def agy_session_new_cases():
         assert iso_info and iso_info["turns"] and iso_info["turns"][0]["prompt"] == "hello-iso", iso_info
         legacy_info = _inspect_agy_db("sid-legacy")
         assert legacy_info and legacy_info["turns"] and legacy_info["turns"][0]["prompt"] == "hello-legacy", legacy_info
+
+        # 6. Unexpected session/request_permission fails closed with cancelled; interaction_* still emits native_question
+        perm_script = '''
+session_info = {"models": {"availableModels": [{"modelId": "gemini-4-hydrogen-high"}]}}
+def handle_prompt(rid, sid, text):
+    if "INTERACTION_QUESTION" in text:
+        send({"jsonrpc": "2.0", "id": 901, "method": "session/request_permission", "params": {
+            "sessionId": sid,
+            "toolCall": {"toolCallId": "interaction_1", "title": "Pick one", "name": "ask_question"},
+            "options": [{"optionId": "opt_a", "name": "Option A"}],
+        }})
+        return
+    send({"jsonrpc": "2.0", "id": 902, "method": "session/request_permission", "params": {
+        "sessionId": sid,
+        "toolCall": {"toolCallId": "tc_1", "title": "echo ok", "name": "run_command"},
+        "options": [{"optionId": "allow-once-id", "kind": "allow_once", "name": "allow"}],
+    }})
+
+def override(method, rid, params, message):
+    if method is None and "id" in message:
+        if message["id"] == 902:
+            with open(sys.argv[1], "w", encoding="utf-8") as out:
+                json.dump(message.get("result"), out)
+        return True
+    return False
+'''
+        perm_server = write_rpc_server(fake_home, "fake_agy_perm_reject.py", setup=perm_script)
+        perm_log = fake_home / "perm_reply.json"
+        perm_cmd = [sys.executable, str(perm_server), str(perm_log)]
+        host_perm = ResidentServer(perm_cmd, cwd=str(fake_home), env=os.environ.copy(), agent="agy")
+        try:
+            turn_bad = AgyAcpStream(
+                perm_cmd, cwd=str(fake_home), env=os.environ.copy(),
+                bot={"model": "gemini-4-hydrogen-high"}, prompt="UNEXPECTED_PERM",
+                resident=host_perm, is_subagent=True,
+            )
+            raised = ""
+            try:
+                list(turn_bad)
+            except RuntimeError as exc:
+                raised = str(exc)
+            finally:
+                turn_bad.close()
+            assert "请求了额外权限" in raised, raised
+            assert json.loads(perm_log.read_text(encoding="utf-8")) == {"outcome": {"outcome": "cancelled"}}
+
+            turn_q = AgyAcpStream(
+                perm_cmd, cwd=str(fake_home), env=os.environ.copy(),
+                bot={"model": "gemini-4-hydrogen-high"}, prompt="INTERACTION_QUESTION",
+                resident=host_perm, is_subagent=True,
+            )
+            saw_q = any(json.loads(line).get("type") == "native_question" for line in turn_q)
+            turn_q.cancel()
+            turn_q.close()
+            assert saw_q, "interaction_* must still surface as native_question"
+        finally:
+            host_perm.shutdown()
     print("PASS: agy_session_new_cases")
 
 

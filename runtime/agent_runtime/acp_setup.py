@@ -1,11 +1,10 @@
 """ACP engine launch commands and session model/mode configuration."""
-from .acp_approvals import resolve_agy_mode
 from .proc_utils import agy_app_data_dir, split_model_effort
 
 
 def agy_server_command(cmd):
     binary = cmd[0] if cmd else "agy"
-    base = [binary, "acp"]
+    base = [binary, "acp", "--dangerously-skip-permissions"]
     app_dir = agy_app_data_dir()
     if app_dir:
         base.extend(["--app-data-dir", app_dir])
@@ -50,8 +49,6 @@ def configure_session(stream, bot, session):
         if available and model not in available:
             raise RuntimeError(f"当前 ACP 客户端不可使用模型 {model}，请选择可用模型")
         stream._rpc("session/set_model", {"sessionId": stream.session_id, "modelId": model})
-        mode = resolve_agy_mode(bot, session)
-        stream._rpc("session/set_mode", {"sessionId": stream.session_id, "modeId": mode})
         return model
 
     if stream.agent == "droid":
