@@ -33,7 +33,7 @@
   - `scout` (read-only fast research)
   - `standard` (UI, visual & content tasks)
   - `deep` (backend logic, architecture & data pipelines)
-  - `expert` (debugging, security/billing audit & acceptance)
+  - `expert` (on-demand deep troubleshooting & external review, invoked only when explicitly requested by the user)
   - `panel` (read-only multi-seat review, **blind-isolated by default**: single Swarm seat runs independently, multiple Swarm seats serialize via `add → kill` for zero cross-seat leakage; pass `--no-blind` for shared-board discussion)
 - **Self-Contained Resident Runtime**: Bundles `sa-subagentd` (Unix socket daemon) and engine wrappers (`sa-codex`, `sa-droid`, `sa-grok`, `sa-pi`, plus `sa-agy` when **AGY ACP** is explicitly selected) along with `sa-run.sh` for persistent connection reuse and multi-turn session resume.
 - **Native PreToolUse Safety Guard**: Automatically registers `hooks.json` (`sa-guard.sh agy`) to block recursive subagent spawning and high-risk shell/git commands inside subagent sessions, with a zero-Python fast path when no active subagent markers or live Swarm workers exist.

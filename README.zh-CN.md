@@ -33,7 +33,7 @@
   - `scout`（快搜侦察，只读）
   - `standard`（视觉与图文任务）
   - `deep`（逻辑研发与流水线任务）
-  - `expert`（疑难排错与专家验收）
+  - `expert`（专家攻坚，仅用户明确要求时派出，支持攻坚修复或只读复核）
   - `panel`（多方会审，只读且**默认独立盲审**：单席 Swarm 直接独立执行，多席 Swarm 按序串行 `add → kill` 避免共享板串扰；仅明确需同板讨论时加 `--no-blind`）
 - **自包含常驻运行时**：内置 `sa-subagentd` 守护进程与多引擎包装器（`sa-codex` / `sa-droid` / `sa-grok` / `sa-pi`，以及显式选配 **AGY ACP** 时的 `sa-agy`）与 `sa-run.sh`，支持常驻连接复用与多轮会话续接。
 - **原生安全守卫钩子**：通过根目录 `hooks.json` 自动挂载 `PreToolUse` 守卫（`sa-guard.sh agy`），阻止子代理套娃派生与高危命令误执行；无活跃子代理标记且历史 Swarm 已全部结束时走零 Python 快路径。

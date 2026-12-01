@@ -12,7 +12,7 @@
   };
   const EFF = { '': '', low: '低', medium: '中', high: '高', xhigh: '极高', max: 'Max', ultra: 'Ultra', same: '同档' };
   const SKIP_WHY = { cli_unavailable: '未装', external_disabled: 'CLI已关', swarm_disabled: 'Swarm已关' };
-  const ROLES = [['scout', '快搜侦察'], ['standard', '视觉任务'], ['deep', '逻辑任务'], ['expert', '专家验收']];
+  const ROLES = [['scout', '快搜侦察'], ['standard', '视觉任务'], ['deep', '逻辑任务'], ['expert', '专家攻坚']];
   const E3 = ['low', 'medium', 'high'];
   const E4 = ['low', 'medium', 'high', 'xhigh'];
   const E4M = ['low', 'medium', 'high', 'max'];
