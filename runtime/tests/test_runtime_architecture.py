@@ -6,6 +6,7 @@ from pathlib import Path
 import unittest
 
 from _production_symbols import undefined_globals
+from run_all import SUITES
 
 
 RUNTIME = Path(__file__).resolve().parents[1]
@@ -99,14 +100,20 @@ class RuntimeArchitectureTests(unittest.TestCase):
         self.assertFalse(violations, "\n".join(violations))
 
     def test_runtime_leaf_size_budgets(self):
-        files = {path: source for path, source in production_sources() if path.relative_to(RUNTIME).parts[0] in (PACKAGE, "bin")}
-        files[Path(__file__)] = Path(__file__).read_text(encoding="utf-8")
-        runner = Path(__file__).with_name("run_all.py")
-        files[runner] = runner.read_text(encoding="utf-8")
-        for path, source in sorted(files.items()):
-            with self.subTest(path=path.relative_to(RUNTIME)):
-                limit = 120 if path == Path(__file__) else CAPS.get(path.stem, 400)
-                self.assertLessEqual(len(source.splitlines()), limit)
+        files = [path for folder in (PACKAGE, "bin", "guard") for path in (RUNTIME / folder).rglob("*")
+                 if path.is_file() and "__pycache__" not in path.relative_to(RUNTIME).parts]
+        for path in sorted([*files, Path(__file__), Path(__file__).with_name("run_all.py")]):
+            limit = 120 if path == Path(__file__) else CAPS.get(path.stem, 400)
+            self.assertLessEqual(len(path.read_text(encoding="utf-8").splitlines()), limit, str(path.relative_to(RUNTIME)))
+
+    def test_runtime_tests_are_wired_into_runner(self):
+        verify = ast.parse(Path(__file__).with_name("verify_agent_runtime.py").read_text(encoding="utf-8"))
+        used = {node.id for node in ast.walk(verify) if isinstance(node, ast.Name)}
+        wired = set(SUITES) | {alias.name.replace(".", "/") + ".py" for stmt in verify.body if isinstance(stmt, ast.Import)
+                              for alias in stmt.names if (alias.asname or alias.name.split(".")[0]) in used}
+        suites = {path.relative_to(Path(__file__).parent).as_posix() for path in Path(__file__).parent.rglob("*.py")
+                  if path.name.startswith(("test_", "test-", "verify_"))}
+        self.assertEqual(sorted(suites - wired), [], "Suites missing from the runtime runner")
 
 
 if __name__ == "__main__":

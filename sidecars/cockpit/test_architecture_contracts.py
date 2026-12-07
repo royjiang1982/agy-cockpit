@@ -2,8 +2,10 @@
 import ast
 from fnmatch import fnmatchcase
 from html.parser import HTMLParser
+import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -34,11 +36,11 @@ def _test_python(path):
     return fnmatchcase(path.name, "test_*.py") or fnmatchcase(path.name, "*_test_fixture.py")
 
 
-def _production_python():
+def _production_python(root=COCKPIT):
     return {
-        path for path in COCKPIT.rglob("*.py")
+        path for path in root.rglob("*.py")
         if path.is_file() and not _test_python(path)
-        and not {"tests", "__pycache__"}.intersection(path.relative_to(COCKPIT).parts)
+        and not {"tests", "__pycache__"}.intersection(path.relative_to(root).parts)
     }
 
 
@@ -140,6 +142,69 @@ class ArchitectureContracts(unittest.TestCase):
     def setUpClass(cls):
         sources = {path: path.read_text(encoding="utf-8") for path in _production_python()}
         cls.import_graph, cls.delayed_imports = _sidecar_imports(sources)
+
+    def test_sidecar_leaf_size_budgets(self):
+        caps = {"server.py": 1200, "analyzer.py": 1100, "rpc_quota.py": 550, "pricing.py": 500}
+        for path in sorted(_production_python()):
+            relative = path.relative_to(COCKPIT).as_posix()
+            with self.subTest(path=relative):
+                self.assertLessEqual(len(path.read_text(encoding="utf-8").splitlines()), caps.get(relative, 400))
+
+    def test_no_hardcoded_policy_filename_outside_contract(self):
+        production = _production_python() | _production_python(REPO / "runtime") | _production_python(REPO / "skills")
+        contract = REPO / "runtime/agent_runtime/policy_contract.py"
+        # Allow only the existing guard entry, which protects the canonical path rather than locating the policy.
+        protected_path = (REPO / "runtime/guard/sa-guard-paths.py", policy_contract._DEFAULT_PATH)
+        issues = []
+        for path in sorted(production - {contract}):
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+            for node in ast.walk(tree):
+                if not isinstance(node, ast.Constant) or not isinstance(node.value, str):
+                    continue
+                if "dispatch-policy.json" not in node.value:
+                    continue
+                if (path, node.value) == protected_path:
+                    protected_path = None
+                    continue
+                issues.append(f"{path.relative_to(REPO)}:{node.lineno}")
+        self.assertEqual(issues, [], "Reuse the shared policy contract:\n" + "\n".join(issues))
+
+    def test_sidecar_tests_avoid_fixed_sleep(self):
+        issues = []
+        for path in sorted(COCKPIT.glob("test_*.py")):
+            nodes = list(ast.walk(ast.parse(path.read_text(encoding="utf-8"), filename=str(path))))
+            modules, functions = {"time"}, {"sleep"}
+            for node in nodes:
+                if isinstance(node, ast.Import):
+                    modules.update(alias.asname or alias.name for alias in node.names if alias.name == "time")
+                elif isinstance(node, ast.ImportFrom) and node.module == "time" and node.level == 0:
+                    functions.update(alias.asname or alias.name for alias in node.names if alias.name == "sleep")
+            for node in nodes:
+                if not isinstance(node, ast.Call):
+                    continue
+                func = node.func
+                if (isinstance(func, ast.Name) and func.id in functions) or (
+                    isinstance(func, ast.Attribute) and func.attr == "sleep"
+                    and isinstance(func.value, ast.Name) and func.value.id in modules
+                ):
+                    issues.append(f"{path.relative_to(REPO)}:{node.lineno}")
+        self.assertEqual(issues, [], "Fixed sleeps in Sidecar tests:\n" + "\n".join(issues))
+
+    def test_no_personal_absolute_paths(self):
+        result = subprocess.run(
+            ["git", "grep", "-IlzF", "-e", "/Us" + "ers/", "--",
+             "*.py", "*.js", "*.css", "*.html", "*.sh", "*.jq", "*.md", "*.json"],
+            cwd=REPO, capture_output=True, text=True, timeout=30,
+        )
+        self.assertIn(result.returncode, (0, 1), result.stderr)
+        self.assertFalse(result.stdout, "Personal absolute paths in:\n" + result.stdout.replace("\0", "\n"))
+
+    def test_readme_version_matches_plugin_manifest(self):
+        version = json.loads((REPO / "plugin.json").read_text(encoding="utf-8"))["version"]
+        badge = r"!\[Version\]\(https://img\.shields\.io/badge/version-([^?)]+)-\w+(?:\?[^)]*)?\)"
+        for name in ("README.md", "README.zh-CN.md"):
+            with self.subTest(readme=name):
+                self.assertEqual(re.findall(badge, (REPO / name).read_text(encoding="utf-8")), [version])
 
     def test_production_import_graph_is_a_dag(self):
         cycles = _cyclic_components(self.import_graph)
