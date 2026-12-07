@@ -143,6 +143,17 @@ class ArchitectureContracts(unittest.TestCase):
         sources = {path: path.read_text(encoding="utf-8") for path in _production_python()}
         cls.import_graph, cls.delayed_imports = _sidecar_imports(sources)
 
+    def test_agent_doc_byte_budgets(self):
+        budgets = {"AGENTS.md": 600, "rules/AGENTS.md": 1500, "skills/cockpit-dispatch/SKILL.md": 3000}
+        for path, budget in budgets.items():
+            with self.subTest(path=path):
+                self.assertLessEqual(len((REPO / path).read_bytes()), budget)
+
+    def test_skill_avoids_duplicated_cli_flag_table(self):
+        skill = (REPO / "skills/cockpit-dispatch/SKILL.md").read_text(encoding="utf-8")
+        self.assertNotRegex(skill, r"(?m)^[ \t]*\|?[ \t]*(?:包装器|`sa-[\w-]+`)[ \t]*\|",
+                            "Refer to the CLI wrapper help instead of duplicating its flag table")
+
     def test_sidecar_leaf_size_budgets(self):
         caps = {"server.py": 1200, "analyzer.py": 1100, "rpc_quota.py": 550, "pricing.py": 500}
         for path in sorted(_production_python()):
