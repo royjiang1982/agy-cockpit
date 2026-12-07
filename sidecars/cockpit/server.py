@@ -22,6 +22,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
+_INITIAL_PPID = os.getppid()
 SIDECAR_DIR = Path(__file__).resolve().parent
 if str(SIDECAR_DIR) not in sys.path:
     sys.path.insert(0, str(SIDECAR_DIR))
@@ -74,11 +75,13 @@ from cost_updates import commit_scan_updates, prepare_scan_updates, update_db
 from droid_ledger import DroidLedger
 from cost_runtime import CostRuntime
 from cost_windows import attach_quota_costs, quota_status_fields
+from process_lifecycle import SidecarLifecycle, STOP_SIGNALS
 
 BASE_UI_VERSION = 29
 INDEX_HTML_FILE = SIDECAR_DIR / "index.html"
 WATCHED_PY_FILES = [
     SIDECAR_DIR / "server.py",
+    SIDECAR_DIR / "process_lifecycle.py",
     *(SIDECAR_DIR / f"{name}.py" for name in ("cockpit_io", "proto_wire", "cost_schema", "models_board", "theme_config")),
     SIDECAR_DIR / "pricing.py",
     SIDECAR_DIR / "analyzer.py",
@@ -95,6 +98,7 @@ WATCHED_PY_FILES = [
 ]
 
 STATE_FILE = HOME / ".gemini" / "antigravity" / "sidecar_data" / "statusline" / "view_state.json"
+_LIFECYCLE = SidecarLifecycle(SIDECAR_DIR, STATE_FILE.parent, initial_ppid=_INITIAL_PPID)
 _COST_CACHE_FILE = STATE_FILE.parent / "cost_events_cache.json"
 _COST_CACHE_SCHEMA = 18
 _PENDING_REBUILD: set[str] = set()
@@ -215,11 +219,12 @@ def _hot_reload_if_changed() -> bool:
             time.sleep(0.02)
         terminate_active_probes()
         listen_fd = _SERVER_INSTANCE.fileno()
-        if listen_fd < 3:
+        if listen_fd < 3 or _STOP_EVENT.is_set():
             return False
         # All other descriptors opened here use Python's close-on-exec defaults.
         os.set_inheritable(listen_fd, True)
         os.environ['STATUSLINE_LISTEN_FD'] = str(listen_fd)
+        _LIFECYCLE.prepare_reload()
         os.execv(sys.executable, [sys.executable, *sys.argv])
         return True
     except Exception:
@@ -230,6 +235,7 @@ def _hot_reload_if_changed() -> bool:
             with contextlib.suppress(OSError):
                 os.set_inheritable(listen_fd, False)
         os.environ.pop('STATUSLINE_LISTEN_FD', None)
+        _LIFECYCLE.cancel_reload()
         resume_probes()
         with _HTTP_REQ_LOCK:
             _RELOADING = False
@@ -1031,7 +1037,16 @@ class CockpitHTTPServer(ThreadingHTTPServer):
         finally:
             self._slots.release()
 
+    def stop(self, signum=None, frame=None):
+        if _STOP_EVENT.is_set():
+            return
+        _STOP_EVENT.set()
+        pause_probes()
+        terminate_active_probes()
+        threading.Thread(target=self.shutdown, daemon=True).start()
+
     def service_actions(self):
+        _LIFECYCLE.check_parent(self.stop)
         if not _STOP_EVENT.is_set():
             _hot_reload_if_changed()
 
@@ -1090,9 +1105,14 @@ def _create_server(port):
 
 
 def main() -> None:
-    global _SERVER_INSTANCE
     logging.basicConfig(level=logging.INFO)
     port = _parse_port()
+    with _LIFECYCLE:
+        _serve(port)
+
+
+def _serve(port) -> None:
+    global _SERVER_INSTANCE
     _load_persisted_state()
     _load_cost_events_cache()
     _recompute_window_costs_from_memory()
@@ -1102,13 +1122,7 @@ def main() -> None:
     _SERVER_INSTANCE = server
     workers = [threading.Thread(target=target, daemon=True) for target in (_quota_and_cost_worker,)]
 
-    def stop(signum, frame):
-        _STOP_EVENT.set()
-        pause_probes()
-        terminate_active_probes()
-        threading.Thread(target=server.shutdown, daemon=True).start()
-
-    previous = {sig: signal.signal(sig, stop) for sig in (signal.SIGTERM, signal.SIGINT)}
+    previous = {sig: signal.signal(sig, server.stop) for sig in STOP_SIGNALS}
     try:
         for worker in workers:
             worker.start()
