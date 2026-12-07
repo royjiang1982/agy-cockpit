@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import re
 import urllib.parse
+from os.path import expanduser, normpath
 
 from cockpit_io import (DROID_SETTINGS_PATHS, FACTORY_SESSIONS_DIR, GROK_SESSIONS_DIR, GROK_SESSION_DIRS,
                         PI_SESSIONS_DIR, PI_SESSION_PATHS, cached_paths, parse_iso_ts)
@@ -91,27 +92,29 @@ class SessionMatcher:
         self._used = {"pi": set(), "droid": set(), "grok": set()}
 
     def remember_explicit(self, agent, session_id):
-        # Pi has historically reserved only timestamp matches.
-        if agent in ("droid", "grok"):
+        if agent in self._used:
             self._used[agent].add(session_id)
 
     def match(self, agent, cwd, started_at):
+        if not cwd or started_at <= 0:
+            return None
         if agent not in self._metadata:
             list_meta = {"pi": _list_pi_session_meta, "droid": _list_droid_session_meta, "grok": _list_grok_session_meta}
             if agent not in list_meta:
                 return None
             self._metadata[agent] = list_meta[agent]()
 
-        slug = cwd.strip("/").replace("/", "-")
+        cwd = normpath(expanduser(cwd))
         if agent == "grok":
-            matches_dir = lambda name: cwd in name or name in cwd
+            matches_dir = lambda name: normpath(expanduser(name)) == cwd
         else:
-            prefix = "--" + slug + "--" if agent == "pi" else "-" + slug
-            matches_dir = lambda name: prefix in name
+            slug = cwd.replace("/", "-")
+            directory = f"-{slug}--" if agent == "pi" else slug
+            matches_dir = lambda name: name == directory
         used = self._used[agent]
         candidates = (row for row in self._metadata[agent]
                       if row["id"] not in used and matches_dir(row["dir_name"])
-                      and started_at > 0 and -5.0 <= row["ts"] - started_at <= 240.0)
+                      and -5.0 <= row["ts"] - started_at <= 240.0)
         candidate = min(candidates, key=lambda row: abs(row["ts"] - started_at), default=None)
         if candidate is None:
             return None

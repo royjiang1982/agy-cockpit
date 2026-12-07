@@ -54,6 +54,48 @@ def _session_label(label: str, st: dict, title: str, explicit: bool) -> str:
     return choose_session_label(label, title, explicit=explicit, label_source=st.get("label_source") or "")
 
 
+def _cli_session_item(st, default_model, step_idx, step_ts, is_parent_active):
+    sub_id, agent, label = st["id"], st["agent"], st["label"]
+    data = None
+    if not sub_id.startswith("pending-"):
+        if agent == "codex":
+            data = analyze_codex_thread(sub_id)
+        elif agent == "pi":
+            data = analyze_pi_session(sub_id)
+        elif agent == "droid":
+            data = analyze_droid_session(sub_id, st.get("raw_file") or "")
+        else:
+            data = analyze_grok_session(sub_id, st.get("raw_file") or "")
+    if data is None:
+        return _make_sub_item(sub_id, agent, label, _resolve_subagent_status(st), default_model, step_idx, step_ts)
+
+    if agent in ("codex", "droid"):
+        label = _session_label(label, st, data.get("prompt_title", ""), data.get("prompt_title_explicit", False))
+    mtime = float(data.get("mtime") or 0.0)
+    if agent in ("codex", "pi"):
+        recent = is_parent_active or (mtime > 0 and time.time() - mtime < 300.0)
+        if agent == "codex":
+            event = data.get("last_task_event")
+            running = event == "task_started" and recent
+            done = event == "task_complete" or (event == "task_started" and not running)
+            error = event in ("turn_aborted", "error")
+        else:
+            event = data.get("last_stop")
+            error = event in ("error", "aborted")
+            running = event not in ("stop", "endTurn") and not error and recent
+            done = not running
+    else:
+        done = bool(data.get("is_done"))
+        running = not data.get("is_done", True)
+        error = bool(data.get("is_err"))
+
+    if done:
+        st["has_done_marker"] = True
+    status = _resolve_subagent_status(st, sub_running=running if data["calls"] else None, sub_err=error)
+    return _make_sub_item(sub_id, agent, label, status, data.get("model") or default_model,
+                          step_idx, max(step_ts, mtime), data)
+
+
 def collect_subagents(
     conv_id: str,
     on_cost_events: Callable[[str, float, list[CostEvent]], None] | None = None,
@@ -164,122 +206,8 @@ def collect_subagents(
                     finish_swarm_item(items[-1], st, _ANALYSIS_CACHE, conv_id, fb, canonical_model_label)
             if not added and (is_parent_active or is_swarm_worker(st) or (agent == "builtin" and db_path)):
                 items.append(_make_sub_item(sub_id, agent, label, native_stub_status(st, db_path, _resolve_subagent_status), default_model, step_idx, step_ts))
-        elif agent == "codex":
-            c_data = analyze_codex_thread(sub_id) if not sub_id.startswith("pending-") else None
-            if c_data is not None and (c_data["calls"] > 0 or is_parent_active):
-                label = _session_label(
-                    label, st, c_data.get("prompt_title", ""), c_data.get("prompt_title_explicit", False)
-                )
-                ev = c_data.get("last_task_event") or ""
-                c_mtime = float(c_data.get("mtime") or 0.0)
-                c_running = (
-                    (ev == "task_started")
-                    and not st.get("has_done_marker")
-                    and (is_parent_active or (c_mtime > 0 and (time.time() - c_mtime) < 300.0))
-                )
-                if ev == "task_complete" or (ev == "task_started" and not c_running):
-                    st["has_done_marker"] = True
-                items.append(
-                    _make_sub_item(
-                        sub_id,
-                        "codex",
-                        label,
-                        _resolve_subagent_status(
-                            st,
-                            sub_running=c_running,
-                            sub_err=(ev in ("turn_aborted", "error")),
-                        ),
-                        c_data["model"],
-                        step_idx,
-                        max(step_ts, c_mtime),
-                        c_data,
-                    )
-                )
-            elif is_parent_active:
-                items.append(_make_sub_item(sub_id, "codex", label, "running", default_model, step_idx, step_ts))
-        elif agent == "pi":
-            p_data = analyze_pi_session(sub_id) if not sub_id.startswith("pending-") else None
-            if p_data is not None and (p_data["calls"] > 0 or is_parent_active):
-                l_stop = p_data.get("last_stop") or ""
-                p_mtime = float(p_data.get("mtime") or 0.0)
-                p_running = (
-                    (l_stop not in ("stop", "endTurn", "error", "aborted"))
-                    and not st.get("has_done_marker")
-                    and (is_parent_active or (p_mtime > 0 and (time.time() - p_mtime) < 300.0))
-                )
-                if l_stop in ("stop", "endTurn") or not p_running:
-                    st["has_done_marker"] = True
-                items.append(
-                    _make_sub_item(
-                        sub_id,
-                        "pi",
-                        label,
-                        _resolve_subagent_status(
-                            st,
-                            sub_running=p_running,
-                            sub_err=(l_stop in ("error", "aborted")),
-                        ),
-                        p_data["model"],
-                        step_idx,
-                        max(step_ts, p_mtime),
-                        p_data,
-                    )
-                )
-            elif is_parent_active:
-                items.append(_make_sub_item(sub_id, "pi", label, "running", default_model, step_idx, step_ts))
-        elif agent == "droid":
-            d_data = analyze_droid_session(sub_id, st.get("raw_file") or "") if not sub_id.startswith("pending-") else None
-            if d_data is not None and (d_data["calls"] > 0 or d_data.get("is_err") or is_parent_active):
-                label = _session_label(
-                    label, st, d_data.get("prompt_title", ""), d_data.get("prompt_title_explicit", False)
-                )
-                if not d_data.get("is_done"):
-                    st["has_done_marker"] = False
-                if d_data.get("is_done"):
-                    st["has_done_marker"] = True
-                items.append(
-                    _make_sub_item(
-                        sub_id,
-                        "droid",
-                        label,
-                        _resolve_subagent_status(
-                            st,
-                            sub_running=not bool(d_data.get("is_done", True)),
-                            sub_err=bool(d_data.get("is_err")),
-                        ),
-                        d_data["model"],
-                        step_idx,
-                        max(step_ts, float(d_data.get("mtime") or 0.0)),
-                        d_data,
-                    )
-                )
-            elif is_parent_active:
-                items.append(_make_sub_item(sub_id, "droid", label, "running", default_model, step_idx, step_ts))
-        elif agent == "grok":
-            g_data = analyze_grok_session(sub_id, st.get("raw_file") or "") if not sub_id.startswith("pending-") else None
-            if g_data is not None and (g_data["calls"] > 0 or is_parent_active):
-                if not g_data.get("is_done"):
-                    st["has_done_marker"] = False
-                if g_data.get("is_done"):
-                    st["has_done_marker"] = True
-                items.append(
-                    _make_sub_item(
-                        sub_id,
-                        "grok",
-                        label,
-                        _resolve_subagent_status(
-                            st,
-                            sub_running=not bool(g_data.get("is_done", True)),
-                            sub_err=bool(g_data.get("is_err")),
-                        ),
-                        g_data["model"],
-                        step_idx,
-                        max(step_ts, float(g_data.get("mtime") or 0.0)),
-                        g_data,
-                    )
-                )
-            elif is_parent_active:
-                items.append(_make_sub_item(sub_id, "grok", label, "running", default_model, step_idx, step_ts))
+        elif agent in ("codex", "pi", "droid", "grok"):
+            items.append(_cli_session_item(st, default_model, step_idx, step_ts, is_parent_active))
         elif agent == "claude":
             items.append(
                 _make_sub_item(

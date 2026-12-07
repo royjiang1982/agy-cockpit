@@ -5,6 +5,7 @@ import contextlib
 import json
 from pathlib import Path
 
+import pricing
 from agy_cost_events import step_update_time, transcript_model
 from analyzer import _BUILTIN_SUBAGENT_MODEL_ENUM
 from cockpit_io import SUBAGENT_APP_DIRS, BoundedCache, connect_readonly, log_lines, parse_iso_ts, serialized
@@ -77,7 +78,7 @@ def analyze_agy_transcript_fallback(sub_or_path: str | Path, model_hint: str = "
             b_enum = _BUILTIN_SUBAGENT_MODEL_ENUM.get(cand_cid)
             if b_enum and b_enum in MODEL_MAP:
                 eff_hint = MODEL_MAP[b_enum][0]
-        cache_key = f"{src}:{eff_hint}"
+        cache_key = (src, eff_hint, pricing.PRICING_EPOCH, pricing.get_model_map_epoch())
         cached = _AGY_TRANSCRIPT_CACHE.get(cache_key)
         if cached and cached[0] == mtime:
             return _live_metrics(cached[1])
@@ -89,12 +90,34 @@ def analyze_agy_transcript_fallback(sub_or_path: str | Path, model_hint: str = "
         gen_dur = 0.0
         timed_steps = 0
         objs: list[dict] = []
+        step_usage = {}
+        latest_by_step = {}
         try:
             for line in log_lines(src):
                 try:
-                    objs.append(json.loads(line))
+                    obj = json.loads(line)
                 except Exception:
                     continue
+                index = len(objs)
+                objs.append(obj)
+                if obj.get("event") != "step_update":
+                    continue
+                update = obj.get("step_update") or {}
+                usage = update.get("usage") or {}
+                if not isinstance(usage, dict):
+                    continue
+                try:
+                    counts = tuple(int(usage.get(key) or 0) for key in
+                                   ("input_tokens", "cache_read_tokens", "output_tokens"))
+                    raw_index = update.get("step_index")
+                    step_index = int(raw_index) if raw_index is not None else None
+                except (TypeError, ValueError, OverflowError):
+                    continue
+                if any(counts) and min(counts) >= 0:
+                    if step_index is not None:
+                        step_usage.pop(latest_by_step.get(step_index), None)
+                        latest_by_step[step_index] = index
+                    step_usage[index] = (*counts, step_index or 0)
         except Exception:
             continue
         if not objs:
@@ -107,7 +130,17 @@ def analyze_agy_transcript_fallback(sub_or_path: str | Path, model_hint: str = "
 
         new_turn = True
         user_prompt = None
+        pending_steps = []
         for i, obj in enumerate(objs):
+            created_at = parse_iso_ts(obj.get("created_at"))
+            # The first later record at or after each start closes that timing
+            # sample, even if intervening timestamps were absent or out of order.
+            while created_at and pending_steps and pending_steps[-1][0] <= created_at:
+                start, tokens = pending_steps.pop()
+                if created_at > start:
+                    gen_out += tokens
+                    timed_steps += 1
+                    gen_dur += created_at - start
             model = transcript_model(obj) or model
             if obj.get("type") == "USER_INPUT":
                 new_turn = True
@@ -124,7 +157,7 @@ def analyze_agy_transcript_fallback(sub_or_path: str | Path, model_hint: str = "
                 inp = int(obj.get("input_tokens") or 0)
                 cache = int(obj.get("cache_read_tokens") or 0)
                 out = int(obj.get("output_tokens") or 0)
-                t_start = parse_iso_ts(obj.get("created_at"))
+                t_start = created_at
                 s_idx = int(obj.get("step_index") or 0)
             elif obj.get("event") == "step_update":
                 su = obj.get("step_update") or {}
@@ -132,11 +165,9 @@ def analyze_agy_transcript_fallback(sub_or_path: str | Path, model_hint: str = "
                     new_turn = True
                     if user_prompt is None:
                         user_prompt = su.get("content") or su.get("text") or ""
-                usage = su.get("usage") or {}
-                inp = int(usage.get("input_tokens") or 0)
-                cache = int(usage.get("cache_read_tokens") or 0)
-                out = int(usage.get("output_tokens") or 0)
-                s_idx = int(su.get("step_index") or 0)
+                if i not in step_usage:
+                    continue
+                inp, cache, out, s_idx = step_usage[i]
                 dur_sec = float(su.get("duration_seconds") or 0.0)
                 t_start = step_update_time(obj, su) or mtime
 
@@ -161,21 +192,11 @@ def analyze_agy_transcript_fallback(sub_or_path: str | Path, model_hint: str = "
                     gen_out += out
                     timed_steps += 1
                     gen_dur += dur_sec
-                elif obj.get("type") == "PLANNER_RESPONSE":
-                    t_end: float | None = None
-                    if t_start:
-                        for j in range(i + 1, len(objs)):
-                            t_next = parse_iso_ts(objs[j].get("created_at"))
-                            if t_next and t_next >= t_start:
-                                t_end = t_next
-                                break
-                        if out > 0 and t_end and t_end > t_start:
-                            gen_out += out
-                            timed_steps += 1
-                            gen_dur += t_end - t_start
+                elif obj.get("type") == "PLANNER_RESPONSE" and t_start and out > 0:
+                    pending_steps.append((t_start, out))
 
         last_obj = objs[-1]
-        last_obj_ts = parse_iso_ts(last_obj.get("created_at")) or (mtime if last_obj.get("event") else 0.0)
+        last_obj_ts = created_at or (mtime if last_obj.get("event") else 0.0)
         is_idle = bool(
             (last_obj.get("type") == "PLANNER_RESPONSE" and last_obj.get("status") == "DONE")
             or (last_obj.get("event") == "result")

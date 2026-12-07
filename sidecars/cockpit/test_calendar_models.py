@@ -6,16 +6,20 @@ import unittest
 import zlib
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 import analyzer
+import pricing
 from calendar_models import USAGE_FIELDS
 from cost_archive import cost_ticks, exact_rows, pack_rows, unpack_rows
 from cost_schema import COMPACTED_UID, CostEvent
 from grok_costs import BILLED_UID, UNPLACED_UID
 from metric_codex import read_codex
+from metric_agy import analyze_agy_transcript_fallback
 from metric_droid import read_droid
 from metric_grok import read_grok
 from metric_pi import read_pi
+from metric_session import analyze_codex_thread
 from models_board import build_models_board
 import server
 import subagents
@@ -201,6 +205,84 @@ class CalendarModelSourceTests(unittest.TestCase):
                 metrics = read_codex(path, NOW)
                 self.assert_models(metrics["cost_events"], {"gpt-6.2-sol"})
                 self.assertEqual(metrics["cost_events"][0][7:9], (1, 20))
+
+    def test_codex_mixed_log_uses_modern_usage_and_explicit_task_boundaries(self):
+        usage = {"input_tokens": 100, "output_tokens": 10, "reasoning_output_tokens": 3}
+        old = dict(type="event_msg", payload={"type": "token_count",
+                   "info": {"total_token_usage": usage, "last_token_usage": usage}})
+        call = dict(type="token_usage_record", payload={"usage": usage})
+        start = dict(type="event_msg", payload={"type": "task_started"})
+        path = write_jsonl(self.root / "mixed.jsonl", old, start, call, call, start, call, old)
+        metrics = read_codex(path, NOW)
+        self.assertEqual((metrics["calls"], metrics["prompt"], metrics["think"]), (3, 300, 9))
+        self.assertEqual([row.turns for row in metrics["cost_events"]], [1, 0, 1])
+
+    def test_codex_legacy_dedup_observes_writes_and_reasoning_without_task_markers(self):
+        base = {"input_tokens": 100, "output_tokens": 10, "reasoning_output_tokens": 1}
+        records = []
+        for change in ({}, {"cache_write_input_tokens": 5},
+                       {"cache_write_input_tokens": 5, "reasoning_output_tokens": 2}):
+            usage = {**base, **change}
+            records.append(dict(type="event_msg", payload={"type": "token_count",
+                                "info": {"total_token_usage": usage, "last_token_usage": usage}}))
+        path = write_jsonl(self.root / "legacy.jsonl", *records, records[-1])
+        metrics = read_codex(path, NOW)
+        self.assertEqual((metrics["calls"], metrics["cache_write"], metrics["think"]), (3, 10, 4))
+        self.assertEqual([row.turns for row in metrics["cost_events"]], [1, 1, 1])
+
+    def test_agy_step_updates_keep_latest_valid_usage_and_distinguish_missing_indices(self):
+        def step(usage, stamp, **fields):
+            return dict(event="step_update", timestamp=iso(stamp),
+                        step_update=dict(usage=usage, model="gemini-4-neon", **fields))
+
+        path = write_jsonl(self.root / "transcript.jsonl",
+                           step({"input_tokens": 20}, NOW - 10, step_index=0),
+                           step({"input_tokens": 40}, NOW - 9, step_index=0),
+                           step({}, NOW - 8, step_index=0),
+                           step({"input_tokens": "invalid"}, NOW - 7, step_index=0),
+                           step({"output_tokens": 2}, NOW - 6),
+                           step({"output_tokens": 3}, NOW - 5))
+        metrics = analyze_agy_transcript_fallback(path)
+        self.assertEqual((metrics["calls"], metrics["in"], metrics["out"]), (3, 40, 5))
+        self.assertEqual([row.ts for row in metrics["cost_events"]], [NOW - 9, NOW - 6, NOW - 5])
+
+    def test_agy_planner_timing_uses_first_later_non_earlier_timestamp(self):
+        planner = dict(type="PLANNER_RESPONSE", model="gemini-4-neon", output_tokens=10)
+        path = write_jsonl(self.root / "planner.jsonl", dict(planner, created_at=iso(NOW - 5)),
+                           dict(type="metadata"), dict(planner, created_at=iso(NOW - 7)),
+                           dict(type="metadata", created_at=iso(NOW - 6)),
+                           dict(type="metadata", created_at=iso(NOW)))
+        metrics = analyze_agy_transcript_fallback(path)
+        self.assertEqual((metrics["tps_calls"], metrics["tps_out"], metrics["tps_dur"]), (2, 20, 6))
+
+    def test_unchanged_session_logs_reprice_when_pricing_or_model_epoch_changes(self):
+        codex = write_jsonl(self.root / "codex.jsonl", {
+            "type": "token_usage_record", "payload": {"usage": {"input_tokens": 100}}})
+        agy = write_jsonl(self.root / "agy.jsonl", dict(type="PLANNER_RESPONSE", input_tokens=100))
+        for path, analyze, module in ((codex, analyze_codex_thread, "metric_codex"),
+                                      (agy, analyze_agy_transcript_fallback, "metric_agy")):
+            with (self.subTest(analyze=analyze.__name__),
+                  patch.object(pricing, "get_model_map_epoch", return_value=0) as model_epoch,
+                  patch(f"{module}.calc_call_cost", return_value=1.0) as price):
+                self.assertEqual(analyze(path)["cost"], 1.0)
+                price.return_value = 2.0
+                self.assertEqual(analyze(path)["cost"], 1.0)
+                with patch.object(pricing, "PRICING_EPOCH", pricing.PRICING_EPOCH + 1):
+                    self.assertEqual(analyze(path)["cost"], 2.0)
+                    price.return_value = 3.0
+                    model_epoch.return_value = 1
+                    self.assertEqual(analyze(path)["cost"], 3.0)
+
+    def test_model_board_fallback_and_price_breakdown_include_cache_write(self):
+        model = "gpt-6.2-sol"
+        board = build_models_board([], [{"model": model, "calls": 2, "prompt": 300_000,
+                                         "in": 100_000, "cache_write": 200_000}])
+        self.assertAlmostEqual(board["items"][0]["cost"], .7)  # Aggregate uses base tier.
+        costs = pricing.calc_call_cost_breakdown(model, 100_000, 0, 10, 4, 6, NOW, cache_write=200_000)
+        self.assertAlmostEqual(costs["cache_write"], 1.0)
+        self.assertAlmostEqual(costs["prompt"], 1.4)  # Single call crosses the premium tier.
+        self.assertAlmostEqual(costs["total"], pricing.calc_call_cost(model, 100_000, 0, 10, 200_000, event_ts=NOW))
+        self.assertAlmostEqual(costs["think"] + costs["resp"], costs["out"])
 
     def test_droid_full_session_turn_and_cost_events_use_model_board_names(self):
         path = self.root / "droid.settings.json"

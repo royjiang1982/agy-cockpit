@@ -152,9 +152,7 @@ class DroidLedger:
             first_ts = usage.get("first_turn_ts", turns[0][0] if turns else 0)
             if not (mark["seen_turns"] and turns and first_ts and first_ts > mark["last_ts"]):
                 return old_events
-            self.watermarks[key] = dict(totals, seen_turns=len(turns),
-                                        last_ts=max(t for t, _ in turns), synthetic_pending=0)
-            return old_events
+            mark = None
         if mark is None:
             # First observation: retain the analyzer's full-session contract.
             # A zero watermark is valid, but must not consume still-unbilled turns.
@@ -163,7 +161,7 @@ class DroidLedger:
             self.watermarks[key] = dict(totals, seen_turns=len(turns),
                                         last_ts=last, synthetic_pending=0, pending_cost=[] if measured else
                                         [r for r in anchors if r[0] not in rejected])
-            return list(metrics.get("cost_events") or [])
+            return old_events + list(metrics.get("cost_events") or [])
         mark = dict(mark, synthetic_pending=mark.get("synthetic_pending", 0))
         delta = {k: totals[k] - mark[k] for k in _TOKENS}
         # A missing/short transcript is not a token reset. Retain its old index.

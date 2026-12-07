@@ -179,7 +179,8 @@ class SubagentDaemon:
             for hosts in self.pools.values():
                 all_hosts.update(hosts)
             self.all_hosts.clear()
-            self.pools.clear()
+            # A reentrant reap may still hold the old map.
+            self.pools = {}
         for h in all_hosts:
             try:
                 h.shutdown()

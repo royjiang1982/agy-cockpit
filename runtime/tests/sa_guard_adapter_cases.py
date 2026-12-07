@@ -210,7 +210,7 @@ class GuardAdapterCases:
             'title': '结束 "swarm" \\ run',
             'members': {
                 'coordinator': {'role': 'CoOrDiNaToR', 'killed': False},
-                'worker-1': {'role': 'worker', 'killed': True},
+                'worker-1': {'role': 'worker', 'conversation_id': 'finished-worker', 'killed': True},
                 'worker-2': {'killed': True},
             },
         }
@@ -268,7 +268,7 @@ class GuardAdapterCases:
                         rosters[1].write_text(second, encoding='utf-8')
                     else:
                         rosters[1].unlink(missing_ok=True)
-                    result = run_hook('agy', {}, False, env, real=True)
+                    result = run_hook('agy', {'conversationId': 'finished-worker'}, False, env, real=True)
                     self.assertEqual(result.returncode, 0, result.stderr)
                     self.assertEqual(json.loads(result.stdout)['decision'], decision)
 
@@ -322,6 +322,8 @@ class GuardAdapterCases:
                 'members': {
                     'coordinator': {'conversation_id': coord_id, 'role': 'coordinator'},
                     'worker-1': {'conversation_id': worker_id, 'role': 'worker'},
+                    'worker-2': {'conversation_id': 'finished-worker', 'role': 'worker', 'killed': True},
+                    'worker-3': {'conversation_id': 'numeric-worker', 'role': 'worker', 'killed': 1},
                 },
             }), encoding='utf-8')
             tools = (
@@ -329,7 +331,10 @@ class GuardAdapterCases:
                 {'name': 'run_command', 'args': {'CommandLine': 'git push'}},
             )
             env = {'ZOMI_SWARM_BRAIN_DIR': brain_tmp}
-            for sid, decision in ((worker_id, 'deny'), (coord_id, 'ask'), ('nonmember', 'ask')):
+            for sid, decision in (
+                (worker_id, 'deny'), ('numeric-worker', 'deny'), ('finished-worker', 'ask'),
+                (coord_id, 'ask'), ('nonmember', 'ask'),
+            ):
                 for tool in tools:
                     with self.subTest(sid=sid, tool=tool['name']):
                         payload = {'conversationId': sid, 'toolCall': tool}

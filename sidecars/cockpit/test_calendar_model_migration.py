@@ -25,6 +25,30 @@ class CalendarModelMigrationTests(ScanFixture):
         server._load_cost_events_cache()
         self.assertEqual(server._PENDING_REBUILD, set(files))
 
+    def test_usage_revision_rescans_unchanged_logs_and_keeps_deleted_history(self):
+        stamp = NOW - 60
+        codex_dir = self.root / "codex"
+        self.patch("CODEX_SESSIONS_DIR", codex_dir)
+        codex = self.touch(codex_dir / "rollout.jsonl", stamp)
+        tr = self.touch(self.root / "brain" / "cid" / ".system_generated" / "logs" / "transcript.jsonl", stamp)
+        write_jsonl(codex, dict(type="token_usage_record", timestamp=iso(stamp),
+                                payload={"usage": {"input_tokens": 80}}))
+        write_jsonl(tr, *(dict(event="step_update", timestamp=iso(stamp), step_update={
+            "step_index": 1, "usage": {"input_tokens": tokens}}) for tokens in (80, 100)))
+        for path in (codex, tr):
+            os.utime(path, (stamp, stamp))
+        codex_key, agy_key, deleted_key = f"codex:{codex}", "agy_tr:cid", f"codex:{codex_dir / 'deleted.jsonl'}"
+        old = [event(stamp), event(stamp)]
+        self.cache.write_text(json.dumps({
+            "schema_version": 18, "event_timing_rev": 2, "pricing_epoch": server.PRICING_EPOCH,
+            "files": {key: (stamp, old) for key in (codex_key, agy_key, deleted_key)},
+        }))
+        server._COST_CACHE_LOADED = False
+        server._refresh_window_costs(force=True)
+        self.assertEqual([row[4] for row in self.files[codex_key][1]], [80])
+        self.assertEqual([row[4] for row in self.files[agy_key][1]], [100])
+        self.assertEqual(self.files[deleted_key][1], old)
+
     def test_17_backfills_live_file_preserves_deleted_archive_and_truncated_tail(self):
         pi_dir = self.root / "pi"
         pi_dir.mkdir()
@@ -182,7 +206,7 @@ class CalendarModelMigrationTests(ScanFixture):
         path = pi_dir / "later.jsonl"
         key, expired = f"pi:{path}", f"codex:{self.root / 'expired.jsonl'}"
         row = (OLD, .1, "claude", "", 100, 0, 0, 1, 0, "")
-        expiry = NOW - 371 * DAY
+        expiry = NOW - 401 * DAY
         self.load_17({key: [OLD, [row[:9]]], expired: [expiry, [event(expiry)[:9]]]})
         server._refresh_window_costs(force=True)
         self.assertNotIn(expired, self.files)

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import contextlib
+import json
 import re
 import threading
 import time
@@ -41,22 +42,59 @@ _DISPATCH_BYTES = (
 _SUBAGENT_STUBS_CACHE = BoundedCache(128)
 _COMPLETED_STEP_STUBS = BoundedCache(8000)
 _STUBS_PARSE_LOCK = threading.Lock()
-_STEP_DEPENDENCIES = BoundedCache(8000)
+_ACTIVE_STATUSES = (1, 2, 8)
+_LOG_READ_LIMIT = 1_000_000
 
 
-def _stub_dependencies(conv_id, bdir, stubs):
+class _StepDependencies(BoundedCache):
+    """Bound the per-step LRU and its conversation index together."""
+
+    def __init__(self, capacity):
+        super().__init__(capacity)
+        self._by_conv = {}
+
+    def __setitem__(self, key, paths):
+        with self.lock:
+            self.data[key] = paths
+            self.data.move_to_end(key)
+            self._by_conv.setdefault(key[0], set()).add(key)
+            if len(self.data) > self.capacity:
+                del self[next(iter(self.data))]
+
+    def __delitem__(self, key):
+        with self.lock:
+            super().__delitem__(key)
+            keys = self._by_conv[key[0]]
+            keys.remove(key)
+            if not keys:
+                del self._by_conv[key[0]]
+
+    def clear(self):
+        with self.lock:
+            super().clear()
+            self._by_conv.clear()
+
+    def paths(self, conv_id):
+        with self.lock:
+            return [path for key in self._by_conv.get(conv_id, ()) for path in self[key]]
+
+
+_STEP_DEPENDENCIES = _StepDependencies(8000)
+
+
+def _stub_dependencies(conv_id, bdir, tasks_dir, stubs):
     paths = [st['raw_file'] for st in stubs if st.get('raw_file')]
     for st in stubs:
         if st.get('step_idx'):
-            paths.append(bdir / 'steps' / f"{st['step_idx']}" / 'output.txt')
-    for key in _STEP_DEPENDENCIES:
-        if key[0] == conv_id:
-            paths.extend(_STEP_DEPENDENCIES.get(key, ()))
+            idx = st['step_idx']
+            paths.extend((tasks_dir / f"task-{idx}.log", bdir / "steps" / str(idx) / "output.txt"))
+    paths.extend(_STEP_DEPENDENCIES.paths(conv_id))
     return dependency_signature(paths)
 
 
 def _dispatch_rows(db_path):
-    clauses = " OR ".join(["instr(step_payload, ?) > 0"] * len(_DISPATCH_BYTES))
+    markers = _DISPATCH_BYTES + (b"manage_task",)
+    clauses = " OR ".join(["instr(step_payload, ?) > 0"] * len(markers))
     with contextlib.closing(connect_readonly(db_path, timeout=0.5)) as conn:
         return conn.execute(
             f"""
@@ -64,18 +102,32 @@ def _dispatch_rows(db_path):
             WHERE step_type = 127 OR (step_type = 132 AND ({clauses}))
             ORDER BY idx
             """,
-            _DISPATCH_BYTES,
+            markers,
         ).fetchall()
+
+
+def _bounded_output(path):
+    with path.open("rb") as stream:
+        size = stream.seek(0, 2)
+        stream.seek(0)
+        if size <= _LOG_READ_LIMIT:
+            return stream.read(_LOG_READ_LIMIT).decode("utf-8", errors="replace")
+        half = _LOG_READ_LIMIT // 2
+        head = stream.read(half)
+        stream.seek(size - half - 1)
+        starts_on_line = stream.read(1) == b"\n"
+        tail = stream.read(half)
+        if not starts_on_line:
+            tail = tail.partition(b"\n")[2]
+    data = head[:head.rfind(b"\n") + 1] + tail
+    return data.decode("utf-8", errors="replace")
 
 
 def _combined_output(tlog, sout, inline_txt):
     texts = [inline_txt]
     for path in (tlog, sout):
-        if path.exists():
-            try:
-                texts.append(path.read_text(encoding="utf-8", errors="replace"))
-            except Exception:
-                pass
+        with contextlib.suppress(OSError):
+            texts.append(_bounded_output(path))
     return "\n".join(texts)
 
 
@@ -89,7 +141,7 @@ def _new_stub(sid, agent, label, model_hint, effort_hint, status, idx, started,
     }
 
 
-def _apply_native(found, conv_id, row, args, output, sout, started):
+def _apply_native(found, conv_id, row, args, output, started):
     idx, step_type, status, _, payload = row
     if step_type == 127:
         spawned = _parse_step127_subagents(payload, args)
@@ -99,14 +151,13 @@ def _apply_native(found, conv_id, row, args, output, sout, started):
                                        transcript, has_error=status in (4, 6, 7))
         return not spawned
 
-    _STEP_DEPENDENCIES[conv_id, idx] = (str(sout),)
     match = RE_INVOKE_ID.search(output)
     sid = match[1] if match else None
     if not sid:
         match = RE_PROTO_SUB_UUID.search(payload)
         if match:
             sid = match[1].decode("ascii")
-    if not sid and status in (1, 2, 8):
+    if not sid and status in _ACTIVE_STATUSES:
         sid = f"pending-{idx}"
     if sid and sid != conv_id:
         role = str(args.get("Role") or args.get("TypeName") or "subagent")
@@ -116,17 +167,17 @@ def _apply_native(found, conv_id, row, args, output, sout, started):
     return not sid or sid.startswith("pending-")
 
 
-def _apply_cli(found, conv_id, row, args, output, sout, started, matcher):
+def _apply_cli(found, conv_id, row, args, output, log_paths, started, matcher):
     idx, _, status, _, _ = row
     dispatch = parse_dispatch(args)
     if dispatch is None:
         return False
     sid, output = bind_dispatch(dispatch, output, conv_id, started, matcher)
-    if not sid and status in (1, 2, 8):
+    if not sid and status in _ACTIVE_STATUSES:
         sid = f"pending-{idx}"
 
     raw_file = str(dispatch.raw_file) if dispatch.raw_file else ""
-    _STEP_DEPENDENCIES[conv_id, idx] = (str(sout), raw_file) if raw_file else (str(sout),)
+    _STEP_DEPENDENCIES[conv_id, idx] = (*log_paths, raw_file) if raw_file else log_paths
     incomplete = not sid or sid.startswith("pending-")
     if not sid or sid == conv_id:
         return incomplete
@@ -161,10 +212,8 @@ def _apply_cli(found, conv_id, row, args, output, sout, started, matcher):
 
 
 def _apply_step(found, conv_id, row, tlog, sout, matcher):
-    """Return (step incomplete, discovery incomplete); unresolved sends only affect the former."""
-    idx, step_type, _, meta, payload = row
-    if not payload or (step_type == 132 and not any(mark in payload for mark in _DISPATCH_BYTES)):
-        return False, False
+    """Only unresolved active dispatches need time-based discovery retries."""
+    idx, step_type, status, meta, payload = row
     tool, args, inline_txt = _parse_step132_payload(payload)
     if step_type == 127:
         tool = "invoke_subagent"
@@ -184,11 +233,13 @@ def _apply_step(found, conv_id, row, tlog, sout, matcher):
         return False, False
 
     output = _combined_output(tlog, sout, inline_txt)
+    log_paths = (str(tlog), str(sout))
     if tool == "invoke_subagent":
-        incomplete = _apply_native(found, conv_id, row, args, output, sout, started)
+        _STEP_DEPENDENCIES[conv_id, idx] = log_paths
+        incomplete = _apply_native(found, conv_id, row, args, output, started)
     else:
-        incomplete = _apply_cli(found, conv_id, row, args, output, sout, started, matcher)
-    return incomplete, incomplete
+        incomplete = _apply_cli(found, conv_id, row, args, output, log_paths, started, matcher)
+    return incomplete, incomplete and status in _ACTIVE_STATUSES
 
 
 def _log_mtime(tlog, sout):
@@ -212,11 +263,13 @@ def _read_steps(conv_id, bdir, tasks_dir, rows):
     matcher = SessionMatcher()
     incomplete = False
     for row in rows:
-        idx, _, status, _, payload = row
+        idx, step_type, status, _, payload = row
+        if not payload or (step_type == 132 and not any(mark in payload for mark in _DISPATCH_BYTES)):
+            continue
         tlog = tasks_dir / f"task-{idx}.log"
         sout = bdir / "steps" / f"{idx}" / "output.txt"
         prefix = (conv_id, int(idx or 0), int(status or 0), int(_log_mtime(tlog, sout)), zlib.crc32(payload or b""))
-        terminal = int(status or 0) not in (1, 2, 8)
+        terminal = int(status or 0) not in _ACTIVE_STATUSES
         if terminal:
             key = _step_cache_key(prefix, (conv_id, idx))
             with _STUBS_PARSE_LOCK:
@@ -224,6 +277,7 @@ def _read_steps(conv_id, bdir, tasks_dir, rows):
             if cached is not None:
                 for sid, stub in cached:
                     found[sid] = dict(stub)
+                    matcher.remember_explicit(stub["agent"], sid)
                 continue
         before = {k: dict(v) for k, v in found.items()} if terminal else {}
         step_incomplete = False
@@ -242,25 +296,43 @@ def _read_steps(conv_id, bdir, tasks_dir, rows):
     return found, incomplete
 
 
-def _mark_killed_steps(db_path, found):
-    try:
-        with contextlib.closing(connect_readonly(db_path, timeout=0.5)) as conn:
-            rows = conn.execute(
-                "SELECT idx, step_payload FROM steps WHERE step_type = 132 AND instr(step_payload, ?) > 0 ORDER BY idx",
-                (b"manage_task",),
-            ).fetchall()
-        killed_steps = set()
-        for idx, payload in rows:
-            tool, args, _ = _parse_step132_payload(payload or b"")
-            if tool == "manage_task" and str(args.get("Action") or "") == "kill":
-                match = re.search(r"/task-(\d+)\b", str(args.get("TaskId") or ""))
-                if match and int(match[1]) < int(idx or 0):
-                    killed_steps.add(int(match[1]))
-        for stub in found.values():
-            if int(stub.get("step_idx") or 0) in killed_steps:
-                stub["has_done_marker"] = True
-    except Exception:
-        pass
+def _mark_killed_steps(rows, found):
+    killed_steps = set()
+    for idx, step_type, _, _, payload in rows:
+        if step_type == 132 and payload and b"manage_task" in payload:
+            target = _task_kill_target(payload)
+            if target is not None and target < int(idx or 0):
+                killed_steps.add(target)
+    for stub in found.values():
+        if int(stub.get("step_idx") or 0) in killed_steps:
+            stub["has_done_marker"] = True
+
+
+def _task_kill_target(payload):
+    # The dispatch payload parser intentionally recognizes only dispatch/send tools.
+    def fields(buf, depth=0):
+        if depth < 8:
+            with contextlib.suppress(ValueError):
+                for _, kind, value in decode_proto(buf):
+                    if kind == "bytes":
+                        if value == b"manage_task" or value.startswith(b"{"):
+                            yield value
+                        elif b"manage_task" in value or b'"TaskId"' in value:
+                            yield from fields(value, depth + 1)
+
+    manage_task = False
+    target = None
+    for field in fields(payload):
+        if field == b"manage_task":
+            manage_task = True
+        elif b'"TaskId"' in field:
+            with contextlib.suppress(ValueError, RecursionError):
+                args = json.loads(field)
+                if args.get("Action") == "kill":
+                    match = re.search(r"/task-(\d+)\b", str(args.get("TaskId") or ""))
+                    if match:
+                        target = int(match[1])
+    return target if manage_task else None
 
 
 @serialized(lambda first, *args, **kwargs: str(first))
@@ -275,18 +347,13 @@ def discover_subagent_stubs(conv_id: str) -> list[dict]:
 
     bdir = base / "brain" / conv_id / ".system_generated"
     tasks_dir = bdir / "tasks"
-    db_mtime = tasks_mtime = 0.0
-    try:
+    db_mtime = 0.0
+    with contextlib.suppress(OSError):
         db_mtime = get_db_mtime(db_path)
-        if tasks_dir.exists():
-            for path in tasks_dir.glob("*.log"):
-                tasks_mtime = max(tasks_mtime, path.stat().st_mtime)
-    except Exception:
-        pass
 
-    cache_key = (db_mtime, tasks_mtime, swarm_dir_signature(conv_id, APP_DIRS))
+    cache_key = (db_mtime, swarm_dir_signature(conv_id, APP_DIRS))
     cached = _SUBAGENT_STUBS_CACHE.get(conv_id)
-    dependencies = _stub_dependencies(conv_id, bdir, cached[1] if cached else [])
+    dependencies = _stub_dependencies(conv_id, bdir, tasks_dir, cached[1] if cached else [])
     if cached and cached[0] == cache_key and cached[3] == dependencies:
         if not cached[4] or time.monotonic() - cached[2] < 0.5:
             return [dict(stub) for stub in cached[1]]
@@ -299,11 +366,11 @@ def discover_subagent_stubs(conv_id: str) -> list[dict]:
 
     found, incomplete = _read_steps(conv_id, bdir, tasks_dir, rows)
     if found:
-        _mark_killed_steps(db_path, found)
+        _mark_killed_steps(rows, found)
     for stub in discover_swarm_stubs(conv_id, APP_DIRS):
         merge_swarm_stub(found, stub)
     stubs = list(found.values())
-    dependencies = _stub_dependencies(conv_id, bdir, stubs)
+    dependencies = _stub_dependencies(conv_id, bdir, tasks_dir, stubs)
     incomplete = incomplete or any(st["id"].startswith("pending-") for st in stubs)
     _SUBAGENT_STUBS_CACHE[conv_id] = (cache_key, stubs, time.monotonic(), dependencies, incomplete)
     return [dict(stub) for stub in stubs]

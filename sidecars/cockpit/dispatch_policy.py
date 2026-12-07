@@ -37,7 +37,7 @@ def _has_wrapper(engine):
         dirs = (Path(env_bin),) if env_bin else (*_EXTRA_WRAPPER_DIRS, _BUNDLED_BIN)
         if not any((d / exe).is_file() and os.access(d / exe, os.X_OK) for d in dirs):
             return False
-    return find_cli_bin(engine, extra_dirs=_CLI_BIN_DIRS) is not None
+    return find_cli_bin(engine, extra_dirs=_CLI_BIN_DIRS, ttl=0) is not None
 
 class PolicyConflictError(Exception):
     """The revision has changed or the on-disk policy cannot be safely edited."""

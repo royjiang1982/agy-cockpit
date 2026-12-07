@@ -54,7 +54,7 @@ def _is_swarm_worker(sid, env_map):
         if not isinstance(members, dict):
             continue
         for entry in members.values():
-            if not isinstance(entry, dict):
+            if not isinstance(entry, dict) or entry.get('killed') is True:
                 continue
             if str(entry.get('role') or '').lower() == 'coordinator':
                 continue

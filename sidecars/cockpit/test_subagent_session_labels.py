@@ -88,6 +88,40 @@ class SubagentSessionLabelTests(unittest.TestCase):
                 result = self.dispatch(cmd)
                 self.assertEqual((result.agent, result.label), (agent, label))
 
+    def test_dispatch_filters_help_only_in_the_dispatch_segment(self):
+        for command in (
+            "sa-codex --help", "sa-codex -h", "python3 --version && sa-codex --help",
+            "sa-run.sh log.jsonl -- sa-codex -h", "python3 -c 'print(\"sa-codex --prompt hi\")'",
+        ):
+            with self.subTest(command=command):
+                self.assertIsNone(parse_dispatch({"CommandLine": command}))
+        for command in (
+            "sa-codex --prompt '--help'", 'sa-codex --prompt "Explain -h && --help"',
+            "sa-codex --prompt=--help", "sa-codex -- --help",
+            "python3 --help && sa-codex --prompt hi", "sa-droid -h && sa-codex --prompt hi",
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(self.dispatch(command).agent, "codex")
+
+    def test_cli_status_keeps_parent_markers_when_session_is_missing_or_unfinished(self):
+        for agent, reader in (
+            ("codex", "analyze_codex_thread"), ("pi", "analyze_pi_session"),
+            ("droid", "analyze_droid_session"), ("grok", "analyze_grok_session"),
+        ):
+            for data in (None, {"calls": 0, "is_done": False}, {"calls": 1, "is_done": False}):
+                for expected, markers in (
+                    ("running", {}), ("done", {"has_done_marker": True}),
+                    ("error", {"has_err_marker": True}), ("killed", {"killed": True}),
+                ):
+                    with (
+                        self.subTest(agent=agent, data=data, markers=markers),
+                        patch.object(subagents, reader, return_value=data),
+                        patch.object(subagents, "discover_subagent_stubs",
+                                     return_value=[_stub("child", agent, **markers)]),
+                    ):
+                        _, (item,) = subagents.collect_subagents("parent")
+                        self.assertEqual(item["status"], expected)
+
     def test_model_like_stems_yield_to_summary_and_session_title(self):
         for agent, stem in (
             ("droid", "opus"), ("agy", "neon"), ("grok", "astra"), ("codex", "codex-astra"), ("pi", "deep-sol"),

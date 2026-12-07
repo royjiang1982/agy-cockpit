@@ -450,13 +450,14 @@ def calc_call_cost_breakdown(
     think: int = 0,
     resp: int = 0,
     event_ts: float | None = None,
+    cache_write: int = 0,
 ) -> dict[str, float]:
-    """Return itemized API cost breakdown (in, cache, prompt, out, think, resp, total) for a single call."""
-    prompt = inp + cache_read
-    in_r, _, cr_r, out_r = _model_rates(raw_model, prompt, event_ts=event_ts)
+    """Return itemized API cost for a single call, with cache writes included in prompt."""
+    in_r, cw_r, cr_r, out_r = _model_rates(raw_model, inp + cache_read + cache_write, event_ts=event_ts)
     c_in = (inp * in_r) / 1_000_000.0
     c_cache = (cache_read * cr_r) / 1_000_000.0
-    c_prompt = c_in + c_cache
+    c_write = (cache_write * cw_r) / 1_000_000.0
+    c_prompt = c_in + c_cache + c_write
     c_out = (out * out_r) / 1_000_000.0
     sub_tot = think + resp
     if sub_tot > 0 and out > 0:
@@ -468,6 +469,7 @@ def calc_call_cost_breakdown(
     return {
         "in": c_in,
         "cache": c_cache,
+        "cache_write": c_write,
         "prompt": c_prompt,
         "out": c_out,
         "think": c_think,

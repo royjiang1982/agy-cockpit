@@ -8,6 +8,7 @@ import concurrent.futures
 import contextlib
 import fcntl
 import json
+import logging
 import os
 import pty
 import re
@@ -27,6 +28,7 @@ from quota_sources import codex_rpc_windows as _extract_codex_rpc_windows, codex
 from droid_ledger import parse_droid_reset_sec, droid_reset_precision, anchor_droid_quota
 
 _PROBE_LOCK = threading.RLock()
+_LOG = logging.getLogger(__name__)
 _ACTIVE_PROBES: dict[int, tuple[subprocess.Popen, tuple[int, ...]]] = {}
 _PROBES_PAUSED = False
 _MAX_PROBE_OUTPUT = 1024 * 1024
@@ -216,12 +218,10 @@ def fetch_codex_quota(force_refresh: bool = False) -> dict[str, dict]:
         return _store_codex_quota(("", 0.0), out)
     if not rollouts:
         return _store_codex_quota(("", 0.0), out)
-    newest = rollouts[0]
     try:
-        newest_mt = newest.stat().st_mtime
-    except Exception:
+        sig = tuple((str(path), path.stat().st_mtime_ns) for path in rollouts[:8])
+    except OSError:
         return _store_codex_quota(("", 0.0), out)
-    sig = tuple((str(path), path.stat().st_mtime_ns) for path in rollouts[:8])
     if not force_refresh and _CODEX_QUOTA_CACHE is not None and _CODEX_QUOTA_CACHE[0] == sig:
         _LAST_CODEX_SCAN_TS = time.time()
         return dict(_CODEX_QUOTA_CACHE[1])
@@ -275,6 +275,8 @@ def fetch_droid_quota(seed_cache: dict[str, dict] | None = None, force_refresh: 
     slave_fd = -1
     proc = None
     buf = b""
+    enter_offset = 0
+    probe_error = ""
     try:
         master_fd, slave_fd = pty.openpty()
         with contextlib.suppress(Exception):
@@ -297,10 +299,8 @@ def fetch_droid_quota(seed_cache: dict[str, dict] | None = None, force_refresh: 
         slave_fd = -1
         sent = 0
         trusted = False
-        enter_offset = 0
         deadline = time.monotonic() + 8.0
         t_sent = time.monotonic()
-        enter_offset = 0
         while time.monotonic() < deadline and len(buf) < _MAX_PROBE_OUTPUT:
             r, _, _ = select.select([master_fd], [], [], 0.15)
             if r:
@@ -345,8 +345,8 @@ def fetch_droid_quota(seed_cache: dict[str, dict] | None = None, force_refresh: 
                     break
                 if time.monotonic() - t_sent > 3.5:
                     break
-    except Exception:
-        pass
+    except Exception as exc:
+        probe_error = str(exc) or type(exc).__name__
     finally:
         if slave_fd >= 0:
             with contextlib.suppress(Exception):
@@ -371,46 +371,28 @@ def fetch_droid_quota(seed_cache: dict[str, dict] | None = None, force_refresh: 
                         with contextlib.suppress(Exception):
                             jl.unlink()
 
-    previous = dict(_DROID_QUOTA_CACHE)
-    parsed_any = False
+    parsed = {}
+    now_done = time.time()
     if buf:
-        after = buf[enter_offset:] if enter_offset > 0 else buf
-        clean = re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)", b" ", after)
+        clean = re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)", b" ", buf[enter_offset:])
         txt = clean.decode("utf-8", errors="ignore")
-        now_done = time.time()
-        m_5h = re.search(r"(?:5\s*小时|5-hour|Five[\s-]*hour)\s+(\d+(?:\.\d+)?)%([^\r\n]*)", txt, re.I)
-        if m_5h:
-            parsed_any = True
-            u5 = float(m_5h.group(1))
-            rsec5 = parse_droid_reset_sec(m_5h.group(2))
-            _DROID_QUOTA_CACHE["droid-5h"] = {
-                "reset_precision_sec": droid_reset_precision(m_5h.group(2)),
-                "rem_frac": max(0.0, min(1.0, (100.0 - u5) / 100.0)),
-                "reset_ts": (now_done + rsec5) if rsec5 > 0 else 0.0,
-            }
-        m_wk = re.search(r"(?:每周|Weekly)\s+(\d+(?:\.\d+)?)%([^\r\n]*)", txt, re.I)
-        if m_wk:
-            parsed_any = True
-            uwk = float(m_wk.group(1))
-            rsec_wk = parse_droid_reset_sec(m_wk.group(2))
-            _DROID_QUOTA_CACHE["droid-weekly"] = {
-                "reset_precision_sec": droid_reset_precision(m_wk.group(2)),
-                "rem_frac": max(0.0, min(1.0, (100.0 - uwk) / 100.0)),
-                "reset_ts": (now_done + rsec_wk) if rsec_wk > 0 else 0.0,
-            }
-        m_mo = re.search(r"(?:每月|Monthly)\s+(\d+(?:\.\d+)?)%([^\r\n]*)", txt, re.I)
-        if m_mo:
-            parsed_any = True
-            umo = float(m_mo.group(1))
-            rsec_mo = parse_droid_reset_sec(m_mo.group(2))
-            _DROID_QUOTA_CACHE["droid-monthly"] = {
-                "reset_precision_sec": droid_reset_precision(m_mo.group(2)),
-                "rem_frac": max(0.0, min(1.0, (100.0 - umo) / 100.0)),
-                "reset_ts": (now_done + rsec_mo) if rsec_mo > 0 else 0.0,
+        for bid, label in (("droid-5h", r"5\s*小时|5-hour|Five[\s-]*hour"),
+                           ("droid-weekly", "每周|Weekly"), ("droid-monthly", "每月|Monthly")):
+            match = re.search(rf"(?:{label})\s+(\d+(?:\.\d+)?)%([^\r\n]*)", txt, re.I)
+            if not match:
+                continue
+            used, tail = match.groups()
+            reset_sec = parse_droid_reset_sec(tail)
+            parsed[bid] = {
+                "reset_precision_sec": droid_reset_precision(tail),
+                "rem_frac": max(0.0, min(1.0, (100.0 - float(used)) / 100.0)),
+                "reset_ts": now_done + reset_sec if reset_sec > 0 else 0.0,
             }
 
-    if parsed_any:
-        _DROID_QUOTA_CACHE = anchor_droid_quota(_DROID_QUOTA_CACHE, previous, now_done)
+    if parsed:
+        _DROID_QUOTA_CACHE = anchor_droid_quota(parsed, _DROID_QUOTA_CACHE, now_done)
+    if probe_error or not parsed:
+        _LOG.warning("Droid quota probe failed: %s", probe_error or "no usage windows found")
     return {"droid-installed": {"installed": True}, **_DROID_QUOTA_CACHE}
 
 
@@ -447,15 +429,16 @@ def fetch_quota_buckets_with_meta(
         except Exception as exc:
             agy_meta = {"reason": "error", "probed": bool(eff_agy_force), "ok": False, "error": str(exc) or type(exc).__name__}
 
-        for fut in (f_codex, f_droid, f_grok):
+        source_errors = {}
+        for source, fut in (("codex", f_codex), ("droid", f_droid), ("grok", f_grok)):
             try:
                 res = fut.result()
                 if isinstance(res, dict):
                     parsed_buckets.update(res)
-            except Exception:
-                continue
+            except Exception as exc:
+                source_errors[source] = str(exc) or type(exc).__name__
 
-    return parsed_buckets, agy_meta
+    return parsed_buckets, {**agy_meta, "source_errors": source_errors}
 
 
 @serialized(lambda *args, **kwargs: "grok-quota")

@@ -32,9 +32,11 @@ def evict_idle_hosts(daemon: Any, *, now: Optional[float] = None) -> int:
     with daemon.lock:
         if daemon.stopping.is_set():
             return 0
-        for key in list(daemon.pools.keys()):
+        # A signal can reenter shutdown under this RLock and replace the pool map.
+        pools = daemon.pools
+        for key in list(pools):
             kept = []
-            for host in daemon.pools.get(key, []):
+            for host in pools[key]:
                 with host.lock:
                     dead = host.closed or host.process.poll() is not None
                     if dead:
@@ -47,10 +49,12 @@ def evict_idle_hosts(daemon: Any, *, now: Optional[float] = None) -> int:
                         to_shutdown.append(host)
                         continue
                 kept.append(host)
+            if daemon.stopping.is_set():
+                break
             if kept:
-                daemon.pools[key] = kept
+                pools[key] = kept
             else:
-                daemon.pools.pop(key, None)
+                pools.pop(key, None)
     for host in to_shutdown:
         try:
             host.shutdown()

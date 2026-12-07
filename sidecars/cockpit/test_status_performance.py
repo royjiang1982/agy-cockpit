@@ -3,16 +3,17 @@ import calendar
 import contextlib
 import json
 import os
+import socket
 import sqlite3
 import threading
 import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime
+from datetime import datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import patch
+from unittest.mock import Mock, call, patch
 
 import analyzer
 import cockpit_io
@@ -22,6 +23,7 @@ import server
 from _cost_test_fixture import patch_cost_state
 from agy_cost_events import AgyCostDedup
 from annotation_index import AnnotationIndex
+from cost_compaction import restore_entry
 from cost_schema import valid_event_time
 from cost_windows import WindowCosts
 
@@ -112,6 +114,55 @@ class CostRuntimeTests(unittest.TestCase):
             self.tick += 0.2
             server._refresh_window_costs()
             self.assertEqual(aggregate.call_count, 3)
+
+    def test_status_calendar_reuses_worker_snapshot_until_local_midnight(self):
+        server._recompute_window_costs_from_memory()
+        previous = server._CALENDAR_CACHE
+        tomorrow = datetime.fromtimestamp(NOW) + timedelta(days=1)
+        with patch.object(server, '_build_calendar', wraps=server._build_calendar) as build:
+            self.assertIs(server._get_live_calendar(), previous)
+            build.assert_not_called()
+            updated = server._get_live_calendar(tomorrow.timestamp())
+            self.assertIsNot(updated, previous)
+            self.assertEqual(updated['day']['items'][0]['key'], tomorrow.date().isoformat())
+            self.assertIs(server._get_live_calendar(tomorrow.timestamp()), updated)
+            build.assert_called_once()
+
+    def test_older_unchanged_transcript_is_repriced_when_parent_scan_finds_enum(self):
+        root = self.path.parent
+        parent_db = root / 'conversations' / 'parent.db'
+        transcript = root / 'brain' / 'child' / '.system_generated' / 'logs' / 'transcript.jsonl'
+        old_stamp = NOW - 380 * 86400
+        for path, stamp in ((parent_db, NOW), (transcript, old_stamp)):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.touch()
+            os.utime(path, (stamp, stamp))
+        key = 'agy_tr:child'
+        self.events[key] = (old_stamp, [(old_stamp, 0.3, 'other')])
+        self.events['agy_tr:expired'] = (NOW - 401 * 86400, [])
+        builtin_models = {}
+        replacement = (old_stamp, 0.8, 'claude', '', 100, 0, 10, 1)
+
+        def extract(path, stamp):
+            self.assertEqual(path, parent_db)
+            builtin_models['child'] = 1400
+            return []
+
+        with (
+            patch.object(server, 'SUBAGENT_APP_DIRS', [('App', root)]),
+            patch.object(server, '_BUILTIN_SUBAGENT_MODEL_ENUM', builtin_models),
+            patch.object(server, 'snapshot_builtin_model_enum', side_effect=lambda: dict(builtin_models)),
+            patch.object(server, 'get_cached_analysis_events', return_value=None),
+            patch.object(server, 'extract_db_cost_events', side_effect=extract),
+            patch.object(server, 'scan_cli_session_costs'),
+            patch.object(server, 'analyze_agy_transcript_fallback',
+                         return_value={'cost_events': [replacement]}) as scan,
+        ):
+            server._refresh_window_costs(force=True)
+            server._refresh_window_costs(force=True)
+        scan.assert_called_once_with(transcript)
+        self.assertEqual(restore_entry(self.events[key]), (old_stamp, [server._normalize_cost_event(replacement)]))
+        self.assertNotIn('agy_tr:expired', self.events)
 
     def prepare_quota_refresh(self):
         # Already in the cost snapshot but newer than the old quota observation.
@@ -286,6 +337,109 @@ class CostRuntimeTests(unittest.TestCase):
                 time.tzset()
 
 
+class ServerHotPathTests(unittest.TestCase):
+    def test_hot_reload_stats_at_most_once_per_interval(self):
+        with (
+            patch.object(server, '_LAST_PY_MTIME_CHECK', 0.0),
+            patch.object(server.time, 'monotonic', side_effect=[1.5, 1.65, 2.9, 3.0]),
+            patch.object(server, '_snapshot_py_mtimes', return_value=server.START_PY_MTIMES) as snapshot,
+        ):
+            for expected_scans in (1, 1, 1, 2):
+                self.assertFalse(server._hot_reload_if_changed())
+                self.assertEqual(snapshot.call_count, expected_scans)
+
+    def test_worker_backs_off_until_ui_is_active(self):
+        stop = Mock()
+        stop.is_set.return_value = False
+        clock = iter((NOW, NOW + 2, NOW + 4, NOW + 5, NOW + 14))
+        preheated = []
+
+        def wait(delay):
+            now = next(clock, None)
+            if now is None:
+                return True
+            wall_time.return_value = now
+            if now == NOW + 4:
+                server._LAST_UI_ACTIVITY_TS = now
+            return False
+
+        stop.wait.side_effect = wait
+        with (
+            patch.object(server, '_STOP_EVENT', stop),
+            patch.object(server, '_LAST_UI_ACTIVITY_TS', NOW - 61),
+            patch.object(server.time, 'time', return_value=NOW) as wall_time,
+            patch.object(server.time, 'monotonic', side_effect=lambda: wall_time.return_value - NOW),
+            patch.object(server, '_refresh_window_costs') as refresh,
+            patch.object(server, '_preheat_recent_app_conversations') as preheat,
+        ):
+            preheat.side_effect = lambda: preheated.append(wall_time.return_value)
+            server._quota_and_cost_worker()
+        self.assertEqual(stop.wait.call_args_list, [call(2.0)] * 3 + [call(1.0)] * 3)
+        self.assertEqual(refresh.call_args_list, [call(scan_interval=120.0)] * 2 + [call(scan_interval=15.0)] * 3)
+        self.assertEqual(preheated, [NOW + 4, NOW + 14])
+
+    def test_corrupt_view_state_is_preserved_and_recreated_if_removed(self):
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'view_state.json'
+            original = b'{"vtimes":'
+            path.write_bytes(original)
+            with patch.object(server, 'STATE_FILE', path), patch.object(server, '_STATE_FILE_DAMAGED', False):
+                with self.assertLogs(server._LOG, level='WARNING'):
+                    server._load_persisted_state()
+                self.assertFalse(server._save_persisted_state())
+                self.assertEqual(path.read_bytes(), original)
+                path.unlink()
+
+                def write_state(path, payload, *, fsync):
+                    self.assertTrue(fsync)
+                    self.assertFalse(server._STATE_LOCK.locked())
+                    cockpit_io.atomic_write_text(path, payload, fsync=fsync)
+
+                with patch.object(server, 'atomic_write_text', side_effect=write_state) as write:
+                    self.assertTrue(server._save_persisted_state())
+                    write.assert_called_once()
+                self.assertIn('vtimes', json.loads(path.read_bytes()))
+                self.assertTrue(server._save_persisted_state())
+
+    def test_status_etag_and_empty_not_modified_response(self):
+        def request(etag=None):
+            headers = f'If-None-Match: {etag}\r\n' if etag else ''
+            client, handler_socket = socket.socketpair()
+            with client, handler_socket:
+                client.settimeout(5)
+                client.sendall(f'GET /api/status HTTP/1.1\r\nHost: localhost\r\n{headers}\r\n'.encode())
+                server.StatuslineHandler(handler_socket, ('127.0.0.1', 0), None)
+                handler_socket.close()
+                with client.makefile('rb') as response:
+                    status = int(response.readline().split()[1])
+                    headers = {}
+                    while (line := response.readline()) not in (b'\r\n', b''):
+                        key, value = line.decode().split(':', 1)
+                        headers[key] = value.strip()
+                    return status, headers, response.read()
+
+        with (
+            patch.object(server, '_touch_ui_activity'),
+            patch.object(server, 'resolve_active_and_list', return_value=('', [])),
+            patch.object(server, '_get_live_quota_snapshot', return_value=({}, 0.0)),
+            patch.object(server, '_get_live_calendar', return_value={}),
+            patch.object(server, '_current_ui_version', return_value=30),
+            patch.object(server, 'get_live_theme', return_value='dark') as theme,
+        ):
+            status, headers, body = request()
+            self.assertEqual(status, 200)
+            self.assertEqual(json.loads(body)['theme'], 'dark')
+            etag = headers['ETag']
+            self.assertRegex(etag, r'^"[0-9a-f]{16}"$')
+            status, headers, body = request(etag)
+            self.assertEqual((status, headers['ETag'], body), (304, etag, b''))
+            theme.return_value = 'light'
+            status, headers, body = request(etag)
+            self.assertEqual(status, 200)
+            self.assertNotEqual(headers['ETag'], etag)
+            self.assertEqual(json.loads(body)['theme'], 'light')
+
+
 class AnnotationIndexTests(unittest.TestCase):
     def setUp(self):
         self.tick = 100.0
@@ -319,13 +473,13 @@ class AnnotationIndexTests(unittest.TestCase):
             mtime = self.rewrite('a', 'title: "New" archived: true last_user_view_time: { seconds: 41 }', reference + 1000)
             self.tick += 0.1
             self.assertEqual(analyzer.read_annotations()[0]['a'], 'Old')
-            self.tick += 0.11
+            self.tick += AnnotationIndex.TTL + 0.01 - 0.1
             titles, views, mtimes = analyzer.read_annotations()
             self.assertEqual((titles['a'], titles['b'], views['a'], mtimes['a']), ('New', 'Fallback B', 41, mtime))
             self.assertTrue(titles.by_source[str(self.base), 'a']['archived'])
             self.assertEqual(parse.call_count, 3)
             self.rewrite('a', 'title: "unterminated', reference + 2000)
-            self.tick += 0.21
+            self.tick += AnnotationIndex.TTL + 0.01
             titles, views, _ = analyzer.read_annotations()
             self.assertEqual(titles['a'], 'Fallback A')
             self.assertNotIn('a', views)
@@ -352,10 +506,10 @@ class AnnotationIndexTests(unittest.TestCase):
         self.stack.enter_context(patch.object(server, '_save_persisted_state'))
         self.assertEqual(server.resolve_active_and_list()[0], 'a')
         self.rewrite('b', text, reference + 1000)
-        self.tick += 0.21
+        self.tick += AnnotationIndex.TTL + 0.01
         self.assertEqual(server.resolve_active_and_list()[0], 'b')
         self.rewrite('a', text, reference + 2000)
-        self.tick += 0.21
+        self.tick += AnnotationIndex.TTL + 0.01
         self.assertEqual(server.resolve_active_and_list()[0], 'a')
 
 

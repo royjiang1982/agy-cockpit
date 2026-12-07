@@ -46,6 +46,18 @@ def _proto_duration(sub: bytes) -> float:
     vals = {k: v for k, t, v in _decode_proto(sub) if t == "varint" and isinstance(v, int)} if sub else {}
     return float(vals.get(1, 0)) + float(vals.get(2, 0)) / 1e9
 
+def _gen_step_idx(fields: List[Tuple[int, str, Any]]) -> Optional[int]:
+    step_idx = None
+    for k, wire, value in fields:
+        if k != 2:
+            continue
+        if wire == "varint":
+            step_idx = value
+        elif wire == "bytes" and value:
+            with contextlib.suppress(ValueError):
+                step_idx, _ = _decode_varint(value, 0)
+    return step_idx
+
 def _extract_agy_step_text(step_type: int, payload: Any) -> str:
     if isinstance(payload, str):
         return _strip_subagent_prefix(payload) if step_type == 14 else payload.strip()
@@ -119,19 +131,23 @@ def _inspect_agy_db(session_id: str) -> Optional[Dict[str, Any]]:
     with contextlib.suppress(OSError):
         if wal_path.is_file() and wal_path.stat().st_size > 0:
             db_mtime = max(db_mtime, wal_path.stat().st_mtime)
-    step_ts, used_tokens, turns, last_compact_idx = 0.0, 0, [], -1
+    step_ts, used_tokens, turns, last_compact_idx = 0.0, 0, [], None
     try:
         with contextlib.closing(_connect_ro(db_path)) as con:
             cur = con.cursor()
             cur_u, cur_a, cur_ts = None, [], db_mtime
-            for idx, st, meta, pl in cur.execute("SELECT idx, step_type, metadata, step_payload FROM steps ORDER BY idx"):
+            # Older schemas lack status; their checkpoints cannot be confirmed.
+            columns = {row[1] for row in cur.execute("PRAGMA table_info(steps)")}
+            status_col = "status" if "status" in columns else "NULL"
+            rows = cur.execute(f"SELECT idx, step_type, {status_col}, metadata, step_payload FROM steps ORDER BY idx")
+            for idx, st, status, meta, pl in rows:
                 if isinstance(meta, (bytes, bytearray)) and meta:
                     m_map = {k: v for k, t, v in _decode_proto(bytes(meta)) if t == "bytes"}
                     ts_cand = _proto_duration(m_map.get(8, b"")) or _proto_duration(m_map.get(7, b"")) or _proto_duration(m_map.get(1, b""))
                     if ts_cand > 0:
                         step_ts, cur_ts = max(step_ts, ts_cand), ts_cand
-                if st == 23 and idx is not None:
-                    last_compact_idx = int(idx)
+                if st == 23 and status in (3, 5) and idx is not None:
+                    last_compact_idx = idx
                 elif st == 14:
                     u_txt = _extract_agy_step_text(14, pl)
                     if u_txt:
@@ -143,19 +159,23 @@ def _inspect_agy_db(session_id: str) -> Optional[Dict[str, Any]]:
             if cur_u is not None and cur_a:
                 turns.append({"prompt": cur_u, "response": "\n\n".join(cur_a), "ts": cur_ts})
             with contextlib.suppress(sqlite3.Error):
-                for idx, data in cur.execute("SELECT idx, data FROM gen_metadata ORDER BY idx"):
-                    if last_compact_idx >= 0 and idx is not None and int(idx) <= last_compact_idx:
-                        continue
+                for (data,) in cur.execute("SELECT data FROM gen_metadata ORDER BY idx"):
                     if isinstance(data, (bytes, bytearray)) and data:
-                        for k, t, v in _decode_proto(bytes(data)):
+                        fields = _decode_proto(bytes(data))
+                        if last_compact_idx is not None:
+                            step_idx = _gen_step_idx(fields)
+                            # Usage without a step reference cannot prove it followed compaction.
+                            if step_idx is None or step_idx <= last_compact_idx:
+                                continue
+                        for k, t, v in fields:
                             if k == 1 and t == "bytes":
                                 f1 = {k2: v2 for k2, t2, v2 in _decode_proto(v) if t2 == "bytes"}
                                 u = {k3: v3 for k3, t3, v3 in _decode_proto(f1.get(4, b"")) if t3 == "varint"}
                                 used_tokens = (int(u.get(2, 0)) + int(u.get(5, 0))) or used_tokens
-                    elif isinstance(data, str) and data.startswith("{"):
+                    elif last_compact_idx is None and isinstance(data, str) and data.startswith("{"):
                         obj = json.loads(data)
                         used_tokens = int(obj.get("used_tokens") or obj.get("prompt") or used_tokens)
-            if last_compact_idx >= 0 and used_tokens == 0:
+            if last_compact_idx is not None and used_tokens == 0:
                 used_tokens = 14000
     except Exception:
         return None

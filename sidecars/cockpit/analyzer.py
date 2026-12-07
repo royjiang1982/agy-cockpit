@@ -167,20 +167,10 @@ def attach_live_status(res: dict) -> dict:
             out["is_idle"] = False
         else:
             step_stalled = True
-    idle_sec = max(0.0, now - last_end_ts) if last_end_ts > 0 else 0.0
-    call_dur = max(0.0, last_end_ts - last_start_ts) if (last_end_ts > 0 and last_start_ts > 0) else 0.0
-    since_start_sec = max(idle_sec, now - last_start_ts) if last_start_ts > 0 else idle_sec
-    cache_age_sec = idle_sec
-    rem_sec = 0.0 if step_stalled else (max(0.0, 300.0 - idle_sec) if last_end_ts > 0 else 0.0)
     out["live_status"] = {
         "is_idle": is_idle,
         "has_pending_bg": has_pending_bg,
         "waiting_ask_question": waiting_ask_question,
-        "idle_sec": idle_sec,
-        "call_dur": call_dur,
-        "since_start_sec": since_start_sec,
-        "cache_age_sec": cache_age_sec,
-        "cache_rem_sec": rem_sec,
     }
     if not is_idle and not step_stalled and last_end_ts > 0:
         extra_live = max(0.0, now - last_end_ts)

@@ -1,12 +1,24 @@
 """Session-file location and unchanged-content cache; no disk IO under map locks."""
+from collections import OrderedDict
 import copy
 import os
 import threading
 from pathlib import Path
+from weakref import WeakValueDictionary
 
 _LOCK = threading.RLock()
-_CACHE = {}
-_LEDGER_LOCKS = {}
+_CACHE_LIMIT = 128
+_LEDGER_LOCK_LIMIT = 256
+_CACHE = OrderedDict()
+_LEDGER_LOCKS = OrderedDict()
+_LIVE_LEDGER_LOCKS = WeakValueDictionary()
+
+
+def _remember(entries, key, value, limit):
+    entries[key] = value
+    entries.move_to_end(key)
+    if len(entries) > limit:
+        entries.popitem(last=False)
 
 
 def ledger_lock(sid, daemon_dir):
@@ -14,7 +26,12 @@ def ledger_lock(sid, daemon_dir):
     key = (str(daemon_dir), os.environ.get('SA_SESSIONS_LEDGER_DIR'),
            os.environ.get('SA_SUBAGENTD_DIR'), sid)
     with _LOCK:
-        return _LEDGER_LOCKS.setdefault(key, threading.RLock())
+        # Eviction must not replace a lock a caller still holds or is about to acquire.
+        lock = _LIVE_LEDGER_LOCKS.get(key)
+        if lock is None:
+            lock = _LIVE_LEDGER_LOCKS[key] = threading.RLock()
+        _remember(_LEDGER_LOCKS, key, lock, _LEDGER_LOCK_LIMIT)
+        return lock
 
 
 def resolve(agent, session_id):
@@ -27,6 +44,16 @@ def resolve(agent, session_id):
         root = home / (".codex/sessions" if agent == "codex" else ".pi/agent/sessions")
         matches = sorted(root.rglob(f"*{session_id}*.jsonl"), key=lambda p: p.stat().st_mtime, reverse=True) if root.is_dir() else []
         jsonl_path = matches[0] if matches else None
+    elif agent == "grok":
+        root = home / ".grok/sessions"
+        matches = (
+            path / "updates.jsonl" if path.is_dir() else path
+            for path in root.rglob(f"*{session_id}*")
+        )
+        jsonl_path = max(
+            (path for path in matches if path.suffix == ".jsonl" and path.is_file()),
+            key=lambda path: path.stat().st_mtime_ns, default=None,
+        )
     elif agent == "droid" and (home / ".factory/sessions").is_dir():
         root = home / ".factory/sessions"
         s_matches = sorted(root.rglob(f"*{session_id}*.settings.json"), key=lambda p: p.stat().st_mtime, reverse=True)
@@ -55,6 +82,8 @@ def cached_jsonl_inspection(parse):
         key = (os.getpid(), str(Path.home()), agent, session_id)
         with _LOCK:
             cached = _CACHE.get(key)
+            if cached is not None:
+                _CACHE.move_to_end(key)
         paths = cached[0] if cached else None
         before = safe_signature(paths)
         if before is None:
@@ -74,6 +103,6 @@ def cached_jsonl_inspection(parse):
         after = safe_signature(paths)
         if result is not None and before is not None and after == before:
             with _LOCK:
-                _CACHE[key] = (paths, before, result)
+                _remember(_CACHE, key, (paths, before, result), _CACHE_LIMIT)
         return copy.deepcopy(result)
     return inspect

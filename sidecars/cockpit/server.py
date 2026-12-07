@@ -61,6 +61,7 @@ from subagents import (  # noqa: E402
     collect_subagents,
 )
 import dispatch_api
+from annotation_index import AnnotationIndex
 from cockpit_io import (APP_DIRS, HOME, CODEX_SESSIONS_DIR, FACTORY_SESSIONS_DIR, GROK_SESSIONS_DIR, PI_SESSIONS_DIR,
                         SUBAGENT_APP_DIRS, atomic_write_text, cached_paths, connect_readonly, get_db_mtime)
 from cost_schema import CostEvent
@@ -77,7 +78,7 @@ from cost_runtime import CostRuntime
 from cost_windows import attach_quota_costs, quota_status_fields
 from process_lifecycle import SidecarLifecycle, STOP_SIGNALS
 
-BASE_UI_VERSION = 29
+BASE_UI_VERSION = 30
 INDEX_HTML_FILE = SIDECAR_DIR / "index.html"
 WATCHED_PY_FILES = [
     SIDECAR_DIR / "server.py",
@@ -104,6 +105,8 @@ _COST_CACHE_SCHEMA = 18
 _PENDING_REBUILD: set[str] = set()
 
 _STATE_LOCK = threading.Lock()
+_STATE_SAVE_LOCK = threading.Lock()
+_STATE_FILE_DAMAGED = False
 _COST_LOCK = threading.Lock()
 _PREV_VTIMES: dict[str, float] = {}
 _PREV_PBTXT_MTIMES_NS: dict[str, int] = {}
@@ -167,6 +170,7 @@ def _snapshot_py_mtimes() -> dict[str, float]:
 
 
 START_PY_MTIMES = _snapshot_py_mtimes()
+_LAST_PY_MTIME_CHECK = time.monotonic()
 
 
 @contextlib.contextmanager
@@ -186,7 +190,11 @@ def _background_job():
 
 def _hot_reload_if_changed() -> bool:
     """Run from the accept loop, so no new connections are accepted while draining."""
-    global _RELOADING
+    global _RELOADING, _LAST_PY_MTIME_CHECK
+    now = time.monotonic()
+    if now - _LAST_PY_MTIME_CHECK < 1.5:
+        return False
+    _LAST_PY_MTIME_CHECK = now
     cur = _snapshot_py_mtimes()
     if cur == START_PY_MTIMES or _SERVER_INSTANCE is None:
         return False
@@ -269,12 +277,10 @@ def _current_ui_version() -> int:
     return _ui_asset()[0]
 
 
-def _render_html_page() -> bytes:
-    return _ui_asset()[1]
-
-
 def _load_persisted_state() -> None:
     global _PREV_VTIMES, _PREV_PBTXT_MTIMES_NS, _CURRENT_ACTIVE_ID, _PREV_MAX_VTIME, _QUOTA_CACHE, _LAST_QUOTA_FETCH_TS
+    global _STATE_FILE_DAMAGED
+    _STATE_FILE_DAMAGED = False
     try:
         if STATE_FILE.exists():
             data = json.loads(STATE_FILE.read_text(encoding="utf-8"))
@@ -298,26 +304,31 @@ def _load_persisted_state() -> None:
                 import_dynamic_models(data["dynamic_models"])
             if "model_ctx_limits" in data:
                 import_model_ctx_limits(data["model_ctx_limits"])
-    except Exception:
-        pass
+    except Exception as exc:
+        _STATE_FILE_DAMAGED = True
+        _LOG.warning("cannot load view state: %s", exc)
 
 
 def _save_persisted_state() -> bool:
+    global _STATE_FILE_DAMAGED
     try:
-        STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
-        payload = json.dumps(
-            {
-                "active_id": _CURRENT_ACTIVE_ID,
-                "max_vtime": _PREV_MAX_VTIME,
-                "vtimes": _PREV_VTIMES,
-                "pbtxt_mtimes_ns": _PREV_PBTXT_MTIMES_NS,
-                "quota_cache": _QUOTA_CACHE,
-                "quota_fetched_at": _LAST_QUOTA_FETCH_TS,
-                "dynamic_models": export_dynamic_models(),
-                "model_ctx_limits": export_model_ctx_limits(),
-            }
-        )
-        atomic_write_text(STATE_FILE, payload)
+        with _STATE_SAVE_LOCK:
+            if _STATE_FILE_DAMAGED and STATE_FILE.exists():
+                return False
+            with _STATE_LOCK:
+                snapshot = {
+                    "active_id": _CURRENT_ACTIVE_ID,
+                    "max_vtime": _PREV_MAX_VTIME,
+                    "vtimes": _PREV_VTIMES,
+                    "pbtxt_mtimes_ns": _PREV_PBTXT_MTIMES_NS,
+                    "quota_cache": _QUOTA_CACHE,
+                    "quota_fetched_at": _LAST_QUOTA_FETCH_TS,
+                    "dynamic_models": export_dynamic_models(),
+                    "model_ctx_limits": export_model_ctx_limits(),
+                }
+            STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
+            atomic_write_text(STATE_FILE, json.dumps(snapshot), fsync=True)
+            _STATE_FILE_DAMAGED = False
         return True
     except Exception:
         _LOG.exception("cannot persist view state")
@@ -334,7 +345,7 @@ def resolve_active_and_list(limit: int = 30, preferred_id: str = "") -> tuple[st
     with _INDEX_LOCK:
         now = time.monotonic()
         cached_index = _CONVERSATION_INDEX_CACHE
-        if cached_index and now - cached_index[0] < 0.2:
+        if cached_index and now - cached_index[0] < AnnotationIndex.TTL:
             items = [dict(item) for item in cached_index[1]]
         else:
             items: list[dict] = []
@@ -342,7 +353,7 @@ def resolve_active_and_list(limit: int = 30, preferred_id: str = "") -> tuple[st
                 conv_dir = base / "conversations"
                 if not conv_dir.exists():
                     continue
-                for db_path in cached_paths(conv_dir, "*.db", ttl=0.2):
+                for db_path in cached_paths(conv_dir, "*.db", ttl=AnnotationIndex.TTL):
                     cid = db_path.stem
                     try:
                         mtime = get_db_mtime(db_path)
@@ -423,9 +434,9 @@ def resolve_active_and_list(limit: int = 30, preferred_id: str = "") -> tuple[st
             snap_changed = bool(_PREV_VTIMES or _PREV_PBTXT_MTIMES_NS)
             _PREV_VTIMES, _PREV_PBTXT_MTIMES_NS, _PREV_MAX_VTIME = {}, {}, 0.0
 
-        if snap_changed or _CURRENT_ACTIVE_ID != prev_active:
-            _save_persisted_state()
         active_id = _CURRENT_ACTIVE_ID
+    if snap_changed or active_id != prev_active:
+        _save_persisted_state()
 
     for x in items:
         is_active = 1 if x["id"] == active_id else 0
@@ -494,8 +505,11 @@ def _build_calendar(daily: dict[date, dict], now: float) -> dict:
 def _get_live_calendar(now: float | None = None) -> dict:
     global _CALENDAR_CACHE
     now = time.time() if now is None else now
+    today = datetime.fromtimestamp(now).date().isoformat()
     with _COST_LOCK:
-        _CALENDAR_CACHE = _build_calendar(_CALENDAR_DAYS, now)
+        # The first day's key records the date for both reader and worker builds.
+        if not _CALENDAR_CACHE or _CALENDAR_CACHE["day"]["items"][0]["key"] != today:
+            _CALENDAR_CACHE = _build_calendar(_CALENDAR_DAYS, now)
         return _CALENDAR_CACHE
 
 
@@ -520,7 +534,7 @@ def _update_conv_cost_events(
     update_db(_COST_CONTEXT, conv_id, mtime, events)
 
 
-def _refresh_window_costs(force: bool = False) -> None:
+def _refresh_window_costs(force: bool = False, *, scan_interval: float = 15.0) -> None:
     global _LAST_COST_SCAN_TS, _COST_GENERATION, _APPLIED_MODEL_MAP_EPOCH, _APPLIED_PRICING_EPOCH
     now = time.time()
     cur_epoch = get_model_map_epoch()
@@ -530,7 +544,7 @@ def _refresh_window_costs(force: bool = False) -> None:
         and not epoch_changed
         and _COST_CACHE_LOADED
         and _APPLIED_PRICING_EPOCH == PRICING_EPOCH
-        and (now - _LAST_COST_SCAN_TS) < 15.0
+        and (now - _LAST_COST_SCAN_TS) < scan_interval
     ):
         _COST_RUNTIME.tick(_COST_CONTEXT)
         return
@@ -551,7 +565,7 @@ def _refresh_window_costs(force: bool = False) -> None:
         reusable = {k: v for k, v in events_snap.items() if k not in _PENDING_REBUILD}
         applied_snap = dict(_DB_APPLIED_BUILTIN_ENUM)
     enum_snap = snapshot_builtin_model_enum()
-    calendar_cutoff = now - 370 * 86400.0
+    calendar_cutoff = now - 400 * 86400.0
     reprice_since = calendar_cutoff if pricing_changed else None
     updates: dict[str, tuple[float, list | dict]] = {}
     applied_updates: dict[str, int] = {}
@@ -631,11 +645,14 @@ def _refresh_window_costs(force: bool = False) -> None:
                 key = f"agy_tr:{cid}"
                 cached = reusable.get(key)
                 pair_reopened = should_rescan_transcript(key, cached, reusable, updates)
-                if cached and abs(cached[0] - mt) < 0.001 and not needs_reprice(cached, mt, reprice_since) and not pair_reopened:
+                enum_changed = cid in enum_after and enum_after[cid] != enum_snap.get(cid, 0)
+                if (cached and abs(cached[0] - mt) < 0.001 and not needs_reprice(cached, mt, reprice_since)
+                        and not pair_reopened and not enum_changed):
                     continue
                 fb = analyze_agy_transcript_fallback(src)
-                if fb is None and (key in _COST_RUNTIME.damaged or (cached and isinstance(cached[1], CompactedRows))):
-                    continue  # Retain the exact archived fallback if the source cannot be read.
+                if fb is None and (key in _COST_RUNTIME.damaged
+                                   or (cached and (enum_changed or isinstance(cached[1], CompactedRows)))):
+                    continue  # An unreadable source cannot replace known fallback rows.
                 updates[key] = (mt, list((fb or {}).get("cost_events") or []))
         except Exception:
             pass
@@ -715,8 +732,7 @@ def _refresh_quota(
         agy_ok = bool(agy_meta.get("ok", True)) or agy_meta.get("reason") == "not_installed"
         if parsed:
             _COST_RUNTIME.refresh_quota(_COST_CONTEXT, parsed, mark_fresh=agy_ok and has_bucket_data)
-            with _STATE_LOCK:
-                _save_persisted_state()
+            _save_persisted_state()
         return {**agy_meta, "refreshed": True}
 
 
@@ -811,16 +827,18 @@ def _preheat_recent_app_conversations() -> None:
 
 def _quota_and_cost_worker() -> None:
     """Refresh window costs and recently viewed session metrics (quota is refreshed on drawer open/click only)."""
-    tick = 0
-    while not _STOP_EVENT.is_set():
-        _STOP_EVENT.wait(0.15)
-        tick += 1
+    next_preheat = 0.0
+    ui_active = time.time() - _LAST_UI_ACTIVITY_TS <= 60.0
+    while not _STOP_EVENT.wait(1.0 if ui_active else 2.0):
+        ui_active = time.time() - _LAST_UI_ACTIVITY_TS <= 60.0
         with _background_job() as admitted:
             if not admitted:
                 continue
             try:
-                _refresh_window_costs()
-                if tick == 1 or tick % 67 == 0:
+                _refresh_window_costs(scan_interval=15.0 if ui_active else 120.0)
+                now = time.monotonic()
+                if ui_active and now >= next_preheat:
+                    next_preheat = now + 10.0
                     _preheat_recent_app_conversations()
             except Exception:
                 _LOG.exception("quota/cost worker failed")
@@ -830,17 +848,26 @@ class StatuslineHandler(BaseHTTPRequestHandler):
     def log_message(self, format: str, *args) -> None:
         return
 
-    def _respond(self, status, body, content_type='application/json; charset=utf-8'):
+    def _respond(self, status, body, content_type='application/json; charset=utf-8', *, conditional=False):
         if not isinstance(body, bytes):
             body = json.dumps(body, ensure_ascii=False, allow_nan=False).encode('utf-8')
+        etag = None
+        if conditional:
+            etag = '"' + hashlib.sha256(body).hexdigest()[:16] + '"'
+            if any(part.strip().removeprefix('W/') in (etag, '*')
+                   for value in self.headers.get_all('If-None-Match', ()) for part in value.split(',')):
+                status = 304
         try:
             self.send_response(status)
             self.send_header('Content-Type', content_type)
             self.send_header('Cache-Control', 'no-store')
-            self.send_header('Content-Length', str(len(body)))
+            if status != 304:
+                self.send_header('Content-Length', str(len(body)))
+            if etag is not None:
+                self.send_header('ETag', etag)
             self.send_header('X-Content-Type-Options', 'nosniff')
             self.end_headers()
-            if self.command != 'HEAD':
+            if self.command != 'HEAD' and status != 304:
                 self.wfile.write(body)
         except (BrokenPipeError, ConnectionResetError, TimeoutError):
             pass
@@ -992,7 +1019,7 @@ class StatuslineHandler(BaseHTTPRequestHandler):
                     for c in convs
                 ],
                 "active": active,
-            })
+            }, conditional=True)
             return
 
         if parsed.path.startswith('/api/'):
@@ -1005,7 +1032,7 @@ class StatuslineHandler(BaseHTTPRequestHandler):
             self._respond(405, {'ok': False, 'state': 'method_not_allowed'})
             return
         _touch_ui_activity()
-        self._respond(200, _render_html_page(), 'text/html; charset=utf-8')
+        self._respond(200, _ui_asset()[1], 'text/html; charset=utf-8')
 
 
 class CockpitHTTPServer(ThreadingHTTPServer):

@@ -1,5 +1,6 @@
 """Local SQLite/JSONL history recovery, cache invalidation and merge bounds."""
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 import json
 import os
 import sqlite3
@@ -201,6 +202,56 @@ def test_legacy_session_handoff():
     print("PASS: local history recovery (SQLite and JSONL), compaction and ordered handoff")
 
 
+def test_agy_compaction_uses_completed_step_indices():
+    def usage(tokens, ref=b""):
+        return _encode_proto_bytes(1, _encode_proto_bytes(4, _encode_proto_varint(2, tokens))) + ref
+
+    with isolated_runtime() as root:
+        db = root / "checkpoint.db"
+        with closing(sqlite3.connect(db)) as con:
+            con.execute("CREATE TABLE steps (idx INTEGER, step_type INTEGER, status INTEGER, metadata BLOB, step_payload BLOB)")
+            con.execute("CREATE TABLE gen_metadata (idx INTEGER, data BLOB)")
+            con.executemany("INSERT INTO steps VALUES (?, 23, ?, NULL, NULL)", [(50, 3), (80, 2), (90, 8)])
+            con.executemany(
+                "INSERT INTO gen_metadata VALUES (?, ?)",
+                [(99, usage(230_000, _encode_proto_varint(2, 49))),
+                 (100, usage(240_000, _encode_proto_varint(2, 50))),
+                 (101, usage(250_000))],
+            )
+            for status, ref in (
+                (3, _encode_proto_varint(2, 56)),
+                (5, _encode_proto_bytes(2, _encode_varint(56))),
+            ):
+                con.execute("UPDATE steps SET status = ? WHERE idx = 50", (status,))
+                con.execute("INSERT INTO gen_metadata VALUES (11, ?)", (usage(25_000, ref),))
+                con.commit()
+                info = inspect_local_session("agy", str(db))
+                assert info["used_tokens"] == 25_000, info
+                con.execute("DELETE FROM gen_metadata WHERE idx = 11")
+            con.commit()
+            assert inspect_local_session("agy", str(db))["used_tokens"] == 14_000
+            con.execute("DELETE FROM steps WHERE idx = 50")
+            con.commit()
+            assert inspect_local_session("agy", str(db))["used_tokens"] == 250_000
+    print("PASS: AGY compaction uses completed checkpoints and generation step references")
+
+
+def test_grok_session_paths():
+    with isolated_runtime() as root:
+        sessions = root / ".grok" / "sessions"
+        updates = sessions / "workspace" / "session-grok-sid" / "updates.jsonl"
+        updates.parent.mkdir(parents=True)
+        updates.write_text('{"used_tokens": 12345}\n', encoding="utf-8")
+        legacy = sessions / "grok-sid-legacy.jsonl"
+        legacy.write_text('{"used_tokens": 100}\n', encoding="utf-8")
+        os.utime(legacy, (1, 1))
+        assert inspect_local_session("grok", "grok-sid")["used_tokens"] == 12_345
+        updates.unlink()
+        assert inspect_local_session("grok", "grok-sid")["used_tokens"] == 100
+        assert inspect_local_session("grok", "unknown") is None
+    print("PASS: Grok history resolves workspace updates and legacy JSONL")
+
+
 def test_cached_history():
     with isolated_runtime() as root:
         path = root / '.codex/sessions/2026/rollout-cache-sid.jsonl'
@@ -236,6 +287,42 @@ def test_cached_history():
         wrapped = sf.cached_jsonl_inspection(lambda a, s, ps: (ephemeral.unlink(), {'ok': True})[1])
         assert wrapped('codex', 'ephemeral') == {'ok': True}
     print('PASS: cached session path/content, changed-file refresh, isolated ledger locks and complete history')
+
+
+def test_session_cache_bounds():
+    with isolated_runtime() as root:
+        source = root / "source.jsonl"
+        source.touch()
+        with patch.object(sf, "resolve", return_value=(source, None)) as resolve:
+            inspect = sf.cached_jsonl_inspection(lambda agent, sid, paths: {"session": sid})
+            inspect("codex", "old")
+            inspect("codex", "hot")
+            for i in range(sf._CACHE_LIMIT):
+                inspect("codex", "hot")
+                inspect("codex", str(i))
+            assert len(sf._CACHE) <= sf._CACHE_LIMIT
+            before = resolve.call_count
+            inspect("codex", "hot")
+            assert resolve.call_count == before
+            inspect("codex", "old")
+            assert resolve.call_count == before + 1
+
+        def can_enter():
+            lock = sf.ledger_lock("held", root)
+            if lock.acquire(blocking=False):
+                lock.release()
+                return True
+            return False
+
+        with ThreadPoolExecutor(max_workers=1) as peer:
+            with sf.ledger_lock("held", root):
+                for i in range(sf._LEDGER_LOCK_LIMIT):
+                    sf.ledger_lock(str(i), root)
+                assert len(sf._LEDGER_LOCKS) <= sf._LEDGER_LOCK_LIMIT
+                assert len(sf._LIVE_LEDGER_LOCKS) <= sf._LEDGER_LOCK_LIMIT + 1
+                assert not peer.submit(can_enter).result(timeout=TIMEOUT)
+            assert peer.submit(can_enter).result(timeout=TIMEOUT)
+    print("PASS: session caches are bounded without splitting a live ledger lock")
 
 
 def test_repeated_history_merge():
@@ -337,7 +424,10 @@ def test_linear_history_merge():
     print("PASS: linear 300-turn merge, complete ordered history, unlocked SQLite/formatting")
 
 
-CASES = (test_cached_history, test_legacy_session_handoff, test_repeated_history_merge, test_linear_history_merge)
+CASES = (
+    test_cached_history, test_legacy_session_handoff, test_agy_compaction_uses_completed_step_indices,
+    test_grok_session_paths, test_session_cache_bounds, test_repeated_history_merge, test_linear_history_merge,
+)
 
 
 if __name__ == "__main__":

@@ -119,6 +119,7 @@ def serialized(key_fn):
 
 _DIRECTORY_CACHE = BoundedCache(128)
 _LOG_LINES_CACHE = BoundedCache(32)
+_CLI_BIN_CACHE = BoundedCache(32)
 
 
 def cached_paths(base: Path, pattern: str, recursive=False, ttl=1.0) -> tuple[Path, ...]:
@@ -304,16 +305,26 @@ def atomic_write_text(path, text, *, mode=0o600, fsync=True):
         stream.write(text)
 
 
-def find_cli_bin(name, *, extra_dirs=CLI_BIN_DIRS):
+def find_cli_bin(name, *, extra_dirs=CLI_BIN_DIRS, ttl=30.0):
     """Find an executable on PATH first, then in the caller's fallback directories."""
+    extra_dirs = tuple(extra_dirs)
+    key = (name, extra_dirs, os.environ.get("PATH"))
+    now = time.monotonic()
+    if ttl > 0:
+        cached = _CLI_BIN_CACHE.get(key)
+        if cached and now - cached[0] < ttl:
+            return cached[1]
+
     found = shutil.which(name)
-    if found:
-        return found
-    for directory in extra_dirs:
-        path = Path(directory) / name
-        try:
-            if path.is_file() and os.access(path, os.X_OK):
-                return str(path)
-        except OSError:
-            continue
-    return None
+    if not found:
+        for directory in extra_dirs:
+            path = Path(directory) / name
+            try:
+                if path.is_file() and os.access(path, os.X_OK):
+                    found = str(path)
+                    break
+            except OSError:
+                continue
+    if ttl > 0:
+        _CLI_BIN_CACHE[key] = (now, found)
+    return found

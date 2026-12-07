@@ -36,7 +36,7 @@ class SubagentDiscoveryTests(unittest.TestCase):
         ))
         stack.enter_context(patch.multiple(
             subagent_discovery, APP_DIRS=self.app_dirs, _SUBAGENT_STUBS_CACHE=BoundedCache(16),
-            _COMPLETED_STEP_STUBS=BoundedCache(16), _STEP_DEPENDENCIES=BoundedCache(16),
+            _COMPLETED_STEP_STUBS=BoundedCache(16), _STEP_DEPENDENCIES=subagent_discovery._StepDependencies(16),
         ))
         stack.enter_context(patch.object(subagent_commands, "HOME", self.root))
         stack.enter_context(patch.multiple(
@@ -164,7 +164,7 @@ class SubagentDiscoveryTests(unittest.TestCase):
         self.assertTrue(stubs[droid_sid]["has_err_marker"])
         self.assertFalse(stubs[droid_sid]["has_done_marker"])
 
-    def test_pi_timestamp_matches_nearest_unused_session_in_cwd(self):
+    def test_pi_timestamp_reserves_the_session_of_a_cached_step(self):
         root = self.root / "pi"
         cwd = self.root / "project"
         slug = "--" + str(cwd).strip("/").replace("/", "-") + "--"
@@ -182,12 +182,84 @@ class SubagentDiscoveryTests(unittest.TestCase):
         payload = _field_bytes(1, b"run_command") + _field_bytes(
             2, json.dumps({"CommandLine": "pi -p hi", "Cwd": str(cwd)}).encode(),
         )
-        _build_db(
-            self.app_dir / "conversations" / f"{parent}.db", [],
-            [(idx, 132, 2, _field_bytes(1, _field_varint(1, started)), payload) for idx in (1, 2)],
-        )
+        db = self.app_dir / "conversations" / f"{parent}.db"
+        meta = _field_bytes(1, _field_varint(1, started))
+        completed = (1, 132, 3, meta, payload)
+        _build_db(db, [], [completed])
+        os.utime(db, (started, started))
+        self.assertEqual([stub["id"] for stub in subagent_discovery.discover_subagent_stubs(parent)], [nearest])
+
+        db.unlink()
+        _build_db(db, [], [completed, (2, 132, 2, meta, payload)])
+        os.utime(db, (started + 1, started + 1))
         stubs = subagent_discovery.discover_subagent_stubs(parent)
         self.assertEqual([(stub["step_idx"], stub["id"]) for stub in stubs], [(1, nearest), (2, second)])
+
+    def test_session_cwd_matching_requires_an_exact_normalized_directory(self):
+        parent = self.root / "projects"
+        cwd = parent / "cockpit"
+        parent_slug = str(parent).replace("/", "-")
+        cwd_slug = str(cwd).replace("/", "-")
+        for agent, match_dir, other_dir in (
+            ("pi", f"-{cwd_slug}--", f"-{cwd_slug}---other--"),
+            ("droid", cwd_slug, f"{cwd_slug}-other"),
+            ("grok", str(cwd), str(parent)),
+        ):
+            names = [
+                dict(id="reserved", dir_name=match_dir, ts=100),
+                dict(id="wrong-dir", dir_name=other_dir, ts=101),
+                dict(id="right-dir", dir_name=match_dir, ts=102),
+            ]
+            with self.subTest(agent=agent), patch.object(subagent_session_index, f"_list_{agent}_session_meta",
+                                                        return_value=names):
+                matcher = subagent_session_index.SessionMatcher()
+                matcher.remember_explicit(agent, "reserved")
+                self.assertEqual(matcher.match(agent, f"{cwd}/./", 100), "right-dir")
+                self.assertIsNone(matcher.match(agent, str(cwd), 100))
+
+    def test_terminal_step_without_sid_reuses_cache_but_reloads_when_task_log_arrives(self):
+        parent = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+        child = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+        dispatch = _field_bytes(1, b"run_command") + _field_bytes(2, b'{"CommandLine":"sa-grok --prompt hi"}')
+        kill = _field_bytes(1, b"manage_task") + _field_bytes(2, b'{"Action":"kill","TaskId":"/task-1"}')
+        db = self.app_dir / "conversations" / f"{parent}.db"
+        _build_db(db, [], [(1, 132, 3, b"", dispatch), (2, 132, 3, b"", kill)])
+        with (
+            patch.object(subagent_discovery.time, "monotonic", return_value=1.0) as clock,
+            patch.object(subagent_discovery, "connect_readonly", wraps=subagent_discovery.connect_readonly) as connect,
+        ):
+            discover = subagent_discovery.discover_subagent_stubs
+            self.assertEqual(discover(parent), [])
+            clock.return_value = 2.0
+            self.assertEqual(discover(parent), [])
+            self.assertEqual(connect.call_count, 1)
+            task = self.app_dir / "brain" / parent / ".system_generated/tasks/task-1.log"
+            task.parent.mkdir(parents=True)
+            task.write_text(f"▶ grok 会话 {child}\n", encoding="utf-8")
+            stub, = discover(parent)
+            self.assertEqual(stub["id"], child)
+            self.assertTrue(stub["has_done_marker"])
+            self.assertEqual(connect.call_count, 2)
+
+    def test_output_probes_keep_head_and_tail_of_each_log_with_a_total_limit(self):
+        paths = [self.root / name for name in ("task-1.log", "output.txt")]
+        for idx, path in enumerate(paths):
+            path.write_bytes(f"start {idx}\n".encode() + b"X" * 1_100_000 + b"\n"
+                             + f"end {idx}\n".encode())
+        output = subagent_discovery._combined_output(*paths, "inline")
+        self.assertLessEqual(len(output.encode()), 2_000_000)
+        self.assertEqual(output.split(), ["inline", "start", "0", "end", "0", "start", "1", "end", "1"])
+
+    def test_step_dependency_index_stays_in_sync_after_eviction_and_clear(self):
+        deps = subagent_discovery._StepDependencies(2)
+        deps["parent", 1] = ("old.log",)
+        deps["other", 1] = ("other.log",)
+        deps["parent", 2] = ("new.log", "raw.jsonl")
+        self.assertCountEqual(deps.paths("parent"), ("new.log", "raw.jsonl"))
+        self.assertEqual(deps.paths("other"), ["other.log"])
+        deps.clear()
+        self.assertEqual(deps.paths("parent"), [])
+        self.assertEqual(deps.paths("other"), [])
 
     def test_subagents_sorted_by_last_prompt_time_and_send_message_bumps_order(self):
         parent_cid = "dddddddd-dddd-4ddd-8ddd-dddddddddddd"

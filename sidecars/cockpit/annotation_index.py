@@ -6,7 +6,7 @@ import time
 
 
 class AnnotationIndex:
-    TTL = 0.2
+    TTL = 1.0
 
     def __init__(self):
         self._snapshot = None

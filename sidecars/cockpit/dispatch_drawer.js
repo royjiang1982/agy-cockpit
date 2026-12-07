@@ -101,10 +101,21 @@
 
     const seats = enabledSeats(p);
     const preview = seats.slice(0, 2).map(s => fmtTarget(s).short).join(' · ') + (seats.length > 2 ? ` +${seats.length - 2}` : '');
+    const skippedSeats = !pendingSave && !saving && p.enabled && Array.isArray(saved.resolved?.panel?.skipped_seats)
+      ? saved.resolved.panel.skipped_seats : [];
+    let pNote = '';
+    if (skippedSeats.length) {
+      const first = skippedSeats[0];
+      const why = SKIP_WHY[first?.reason];
+      const f0 = first ? fmtTarget(first) : null;
+      const head = f0 ? `${f0.eng} ${f0.short}${why ? ' ' + why : ''}`.trim() : (why || '部分不可用');
+      pNote = el('span', { className: 'ds-hint' },
+        skippedSeats.length > 1 ? `已跳过 ${skippedSeats.length} 席（${head} 等）` : `已跳过 ${head}`);
+    }
     const pRow = el('button', { type: 'button', className: 'ds-row' },
       el('span', { className: 'ds-lbl' }, '多方会审'),
       el('span', { className: 'ds-eng-col' }, seats[0] ? dot(fmtTarget(seats[0]).brand) : '', el('span', { className: 'ds-val-eng' }, `${seats.length}席`)),
-      el('span', { className: 'ds-val-txt' }, preview || '未配置'), el('span', { className: 'ds-arrow' }, '›'));
+      el('span', { className: 'ds-val-txt' }, preview || '未配置'), el('span', { className: 'ds-arrow' }, '›'), pNote);
     pRow.addEventListener('click', () => go({ type: 'panel' }));
     roleCard.append(pRow);
 
@@ -114,7 +125,11 @@
   function renderRoleDetail(p, role) {
     return [renderTargetEditor(p, p.roles[role].primary, {
       availableEngines: avail(),
-      onChange: next => { p.roles[role].primary = next; commit(); },
+      onChange: next => {
+        p.roles[role].primary = next;
+        if (next.channel === 'swarm') p.allow_swarm = true;
+        commit();
+      },
       onOptCommit: () => commit(false),
     })];
   }
@@ -175,7 +190,9 @@
         if (isNew) { view = { type: 'new-seat', seat: { ...next, enabled: true } }; render(); return; }
         const copy = (p.roles.panel.seats || []).map(s => ({ ...s }));
         copy[rawIndex] = { ...next, enabled: true };
-        p.roles.panel.seats = copy; commit();
+        p.roles.panel.seats = copy;
+        if (next.channel === 'swarm') p.allow_swarm = true;
+        commit();
       },
       onOptCommit: () => commit(false),
     })];
@@ -183,6 +200,7 @@
       const saveBtn = el('button', { type: 'button', className: 'ds-primary-btn' }, '保存');
       saveBtn.addEventListener('click', () => {
         p.roles.panel.seats = [...(p.roles.panel.seats || []).map(s => ({ ...s })), { ...draftSeat, enabled: true }];
+        if (draftSeat.channel === 'swarm') p.allow_swarm = true;
         go({ type: 'panel' }); commit(false);
       });
       kids.push(saveBtn);
@@ -263,7 +281,9 @@
     try {
       while (pendingSave && !conflicted) {
         pendingSave = false;
-        draft.allow_swarm = hasSwarmTarget(draft);
+        const hadSwarm = hasSwarmTarget(saved.policy);
+        const nowSwarm = hasSwarmTarget(draft);
+        if (nowSwarm !== hadSwarm) draft.allow_swarm = nowSwarm;
         const snapshot = structuredClone(draft);
         snapshot.revision = saved.policy.revision;
         const post = () => api(endpoint, {
@@ -274,13 +294,17 @@
         let out;
         try { out = await post(); }
         catch (e) { if (e.status === 403 && e.code === 'invalid CSRF token' && await refreshCsrf()) out = await post(); else throw e; }
-        saved.policy = out.policy; saved.exists = true; draft.revision = out.policy.revision;
+        saved.policy = out.policy; saved.resolved = null; saved.exists = true; draft.revision = out.policy.revision;
       }
       if (!conflicted && !pendingSave) {
         setMsg('已保存', 'ok', true);
         const fresh = await api(endpoint + '?resolve=1', { cache: 'no-store' }).catch(() => null);
         if (fresh && !pendingSave && fresh.policy.revision === saved.policy.revision) {
           saved = fresh;
+          if (view.type === 'home') shouldRender = true;
+        } else if (!fresh && !pendingSave) {
+          reloadBtn.textContent = '重试'; reloadBtn.hidden = false;
+          setMsg('已保存，解析状态刷新失败', 'err');
           if (view.type === 'home') shouldRender = true;
         }
       }

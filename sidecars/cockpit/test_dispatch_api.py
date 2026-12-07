@@ -408,3 +408,78 @@ const assertNative = () => {
             env=dict(os.environ, NODE_OPTIONS=""), capture_output=True, text=True, timeout=10,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_drawer_preserves_external_swarm_panel_hints_and_resolve_failure(self):
+        assets = Path(__file__).resolve().parent
+        policy = dict(dispatch_policy.default_policy(), allow_swarm=True)
+        script = r"""
+const assert = require('node:assert/strict');
+const { join } = require('node:path');
+let policy = JSON.parse(process.argv[2]);
+let failResolve = false;
+const posts = [];
+class Element {
+  constructor(tag) { Object.assign(this, {tag, children: [], handlers: {}, dataset: {}}); }
+  setAttribute(key, value) { this[key] = value; }
+  append(...kids) { this.children.push(...kids); }
+  replaceChildren(...kids) { this.children = kids; }
+  addEventListener(key, listener) { this.handlers[key] = listener; }
+  get textContent() { return this.children.map(k => k.textContent ?? k).join(''); }
+  set textContent(value) { this.replaceChildren(value); }
+  click() { this.handlers.click({ stopPropagation() {} }); }
+  showModal() { this.open = true; }
+  focus() {}
+}
+const trigger = new Element('button'), body = new Element('body');
+global.document = { body, createElement: tag => new Element(tag), querySelector: () => null,
+  getElementById: id => id === 'dispatchSettingsBtn' ? trigger : null };
+global.location = { search: '', protocol: 'http:' };
+global.window = { location };
+global.setTimeout = () => 0;
+global.fetch = async (url, opts) => {
+  if (opts?.method === 'POST') {
+    const payload = JSON.parse(opts.body);
+    posts.push(payload);
+    policy = { ...payload, revision: policy.revision + 1 };
+    return { ok: true, json: async () => ({ policy }) };
+  }
+  if (failResolve) return { ok: false, status: 500, json: async () => ({ ok: false, error: 'boom' }) };
+  return {
+    ok: true,
+    json: async () => ({
+      policy,
+      capabilities: { available_engines: ['agy'] },
+      resolved: {
+        scout: { channel: 'invoke_subagent', engine: 'agy', model: 'flash', effort: '', reason: 'fallback', skipped: [{ reason: 'candidate_disabled' }] },
+        panel: { seats: [], skipped_seats: [{ order: 1, channel: 'cli', engine: 'codex', model: 'astra', reason: 'candidate_disabled' }] },
+      },
+    }),
+  };
+};
+for (const file of ['dispatch_drawer.catalog.js', 'dispatch_drawer.js']) require(join(process.argv[1], file));
+const drain = () => new Promise(resolve => setImmediate(resolve));
+const nodes = root => [root, ...root.children.filter(k => k instanceof Element).flatMap(nodes)];
+(async () => {
+  trigger.click(); await drain();
+  assert.match(body.textContent, /已禁用 → AGY 内置 Flash/);
+  assert.match(body.textContent, /已跳过 Codex Astra 已禁用/);
+  failResolve = true;
+  const click = (text, prefix = false) => {
+    const m = nodes(body).find(k => k.tag === 'button' && (prefix ? k.textContent.startsWith(text) : k.textContent === text));
+    assert.ok(m, `missing button: ${text}`);
+    m.click();
+  };
+  click('快搜侦察', true);
+  click('AGY ACP');
+  await drain();
+  assert.equal(posts.at(-1).allow_swarm, true);
+  click('✕');
+  assert.doesNotMatch(body.textContent, /已禁用 →|已跳过 Codex Astra/);
+  assert.ok(nodes(body).some(k => k.role === 'alert' && !k.hidden && /刷新失败/.test(k.textContent)));
+})().catch(err => { console.error(err); process.exitCode = 1; });
+"""
+        result = subprocess.run(
+            ["node", "-e", script, str(assets), json.dumps(policy)], cwd=self.root,
+            env=dict(os.environ, NODE_OPTIONS=""), capture_output=True, text=True, timeout=10,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)

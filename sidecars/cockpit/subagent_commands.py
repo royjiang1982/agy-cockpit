@@ -9,7 +9,7 @@ from analyzer import UUID_PAT
 from cockpit_io import HOME
 from droid_acp_fallback import parse_acp
 from subagent_labels import (
-    CAT_PROMPT_PIPE, dispatch_paths, dispatch_patterns, extract_cli_task_label_info, extract_prompt_title,
+    dispatch_paths, dispatch_patterns, extract_cli_task_label_info, extract_prompt_title,
     prompt_file_refs, strip_heredocs,
 )
 
@@ -32,6 +32,11 @@ RE_EFFORT_ARG = re.compile(
 )
 RE_CAT_SPEC = re.compile(r"\bcat\s+([^\s<\"')]+)")
 RE_DROID_OUT = re.compile(r">\s*([^\s;&|\"']+\.json)\b")
+_QUOTED_OR_ESCAPED = r"""\\[\s\S]|"(?:\\[\s\S]|[^"\\])*"|'[^']*'"""
+_SHELL_SEGMENTS = re.compile(rf"""(?:{_QUOTED_OR_ESCAPED}|[^"'\\;&|\n])+""")
+_QUOTED_TEXT = re.compile(_QUOTED_OR_ESCAPED)
+_NON_DISPATCH = re.compile(r"^(?:(?:python3|grep|rg|ls|jq|ps|echo|cat)(?:\s|$)|PYTHONPATH=)")
+_HELP_OR_END = re.compile(r"(?<!\S)(--help|-h|--)(?=\s|[<>]|$)")
 
 
 @dataclass
@@ -66,27 +71,31 @@ def _read_prompt_file(cmd: str, cwd: str, prog: str) -> str:
     return ""
 
 
+def _dispatch_segments(cmd):
+    for match in _SHELL_SEGMENTS.finditer(cmd):
+        segment = match[0].lstrip()
+        if _NON_DISPATCH.match(segment):
+            continue
+        wrapped = RE_SA_RUN.search(segment)
+        # The wrapper's optional "--" precedes the actual command's arguments.
+        args = segment[wrapped.end():] if wrapped else segment
+        switch = _HELP_OR_END.search(_QUOTED_TEXT.sub("\0", args))
+        if switch is None or switch[0] == "--":
+            yield segment
+
+
 def parse_dispatch(args: dict) -> Dispatch | None:
     cmd = str(args.get("CommandLine") or "")
     clean_cmd = strip_heredocs(cmd)
-    cmd_head = clean_cmd.split("--prompt", 1)[0]
-    stripped = clean_cmd.lstrip()
-    if (
-        any(
-            stripped.startswith(p)
-            for p in ("python3", "grep", "rg", "ls", "jq", "ps ", "echo ", "PYTHONPATH=")
-        )
-        or (stripped.startswith("cat") and not CAT_PROMPT_PIPE.match(stripped))
-        or "--help" in clean_cmd
-    ):
-        return None
+    dispatch_cmd = "\n".join(_dispatch_segments(clean_cmd))
+    cmd_head = dispatch_cmd.split("--prompt", 1)[0]
 
-    m_cd = RE_CD_DIR.search(cmd_head)
+    m_cd = RE_CD_DIR.search(clean_cmd.split("--prompt", 1)[0])
     cwd = str(Path(args.get("Cwd") or HOME / "Dev") / (m_cd[1].strip("\"'").replace("~", str(HOME)) if m_cd else ""))
-    m_long = list(RE_MODEL_LONG.finditer(clean_cmd))
-    m_short = list(RE_MODEL_SHORT.finditer(clean_cmd))
+    m_long = list(RE_MODEL_LONG.finditer(dispatch_cmd))
+    m_short = list(RE_MODEL_SHORT.finditer(dispatch_cmd))
     model_hint = m_long[-1].group(1) if m_long else (m_short[-1].group(1) if m_short else "")
-    m_eff = list(RE_EFFORT_ARG.finditer(clean_cmd))
+    m_eff = list(RE_EFFORT_ARG.finditer(dispatch_cmd))
     effort_hint = (m_eff[-1].group(1) or m_eff[-1].group(2) or m_eff[-1].group(3)) if m_eff else ""
 
     sa_matches = list(RE_SA_RUN.finditer(cmd_head))

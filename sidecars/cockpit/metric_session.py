@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pricing
 from cockpit_io import (CODEX_SESSIONS_DIR, FACTORY_SESSIONS_DIR, GROK_SESSIONS_DIR, PI_SESSIONS_DIR,
                         DROID_SETTINGS_PATHS, GROK_SESSION_DIRS, PI_SESSION_PATHS,
                         BoundedCache, cached_paths, dependency_signature, serialized)
@@ -57,6 +58,7 @@ class _SessionMetrics:
         if source is None:
             return None
         cache_key, mtime, args = source
+        cache_key = (cache_key, pricing.PRICING_EPOCH, pricing.get_model_map_epoch())
         cached = self.metrics.get(cache_key)
         if cached and cached[0] == mtime:
             return _live_metrics(cached[1])

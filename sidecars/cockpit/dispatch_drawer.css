@@ -26,7 +26,6 @@
 #dispatchDrawer::backdrop { background: rgba(0, 0, 0, .42); backdrop-filter: blur(2px); }
 @keyframes ds-in { from { opacity: .68; transform: scale(.97); } to { opacity: 1; transform: none; } }
 @keyframes ds-view { from { opacity: .6; transform: translateX(6px); } to { opacity: 1; transform: none; } }
-#dispatchDrawer form { display: flex; flex-direction: column; min-height: 0; flex: 1 1 auto; overflow: hidden; }
 
 /* Header */
 .ds-head {
@@ -54,9 +53,9 @@
 .ds-body::-webkit-scrollbar-thumb { background: transparent; border-radius: 999px; }
 .ds-body:hover::-webkit-scrollbar-thumb { background: color-mix(in srgb, var(--text) 16%, transparent); }
 
-.ds-warn, .ds-banner { padding: 7px 10px; border-radius: 7px; font-size: 10px; line-height: 1.4; }
 .ds-warn {
   display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 7px 10px; border-radius: 7px; font-size: 10px; line-height: 1.4;
   border: 1px solid color-mix(in srgb, var(--orange) 36%, transparent);
   background: color-mix(in srgb, var(--orange) 10%, transparent); color: var(--orange);
 }
@@ -69,7 +68,6 @@
   background: transparent; color: inherit; font-size: 10px; font-weight: 600; line-height: 1; cursor: pointer;
 }
 .ds-warn-act:hover { background: color-mix(in srgb, currentColor 14%, transparent); }
-.ds-banner { border: 1px solid var(--divider); background: var(--card-hi); color: var(--muted); }
 .ds-caption { font-size: 10px; color: var(--dim); padding: 0 2px; line-height: 1.4; }
 .ds-fields { border: 0; margin: 0; padding: 0; min-width: 0; display: flex; flex-direction: column; gap: 9px; }
 .ds-fields.is-sub { animation: ds-view .12s ease-out; }
@@ -106,8 +104,7 @@
   min-height: 34px; padding: 5px 10px; transition: background-color .1s;
 }
 .ds-item-click { cursor: pointer; user-select: none; }
-.ds-item.is-dis { cursor: default; opacity: .56; }
-.ds-item:hover:not(.is-dis) { background: color-mix(in srgb, var(--text) 2.5%, transparent); }
+.ds-item:hover { background: color-mix(in srgb, var(--text) 2.5%, transparent); }
 .ds-item-desc { font-size: 9.5px; line-height: 1.35; color: var(--dim); }
 
 /* Detail editor blocks */

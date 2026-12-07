@@ -130,11 +130,10 @@ def fetch_agy_quota(
         return {k: dict(v) for k, v in _AGY_QUOTA_CACHE.items()}, dict(_LAST_AGY_META)
 
     now = time.time()
-    scan_mt = max_agy_db_mtime(app_dirs)
     need_probe, reason = should_probe_agy_quota(
         _AGY_QUOTA_CACHE,
         now,
-        max_db_mt=scan_mt,
+        max_db_mt=0.0,
         last_fetch_ts=_LAST_AGY_FETCH_TS,
         last_success_mt=_LAST_AGY_SUCCESS_MTIME,
         ui_active=ui_active,
@@ -157,10 +156,7 @@ def fetch_agy_quota(
     _LAST_AGY_FETCH_OK = bool(parsed)
     if parsed:
         _AGY_QUOTA_CACHE.update(parsed)
-        if scan_mt > 0.0:
-            _LAST_AGY_SUCCESS_MTIME = max(_LAST_AGY_SUCCESS_MTIME, scan_mt)
-        else:
-            _LAST_AGY_SUCCESS_MTIME = max(_LAST_AGY_SUCCESS_MTIME, time.time())
+        _LAST_AGY_SUCCESS_MTIME = max(_LAST_AGY_SUCCESS_MTIME, time.time())
         _LAST_AGY_META = {"reason": reason, "probed": True, "ok": True, "error": ""}
     else:
         _LAST_AGY_META = {

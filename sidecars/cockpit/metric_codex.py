@@ -1,10 +1,9 @@
 """Read codex usage and performance from offline session records."""
 from __future__ import annotations
-import json
 from cockpit_io import finite_number, log_lines, parse_iso_ts
 from cost_schema import CostEvent
 from metric_items import add_model_usage
-from pricing import calc_call_cost, canonical_model_label, estimate_source, model_quota_family, short_model_hint
+from pricing import calc_call_cost, canonical_model_label, estimate_source, model_quota_family
 from metric_rates import speed, split
 from metric_logs import _log_record
 from subagent_labels import extract_prompt_title_info, is_codex_injected_user_message
@@ -33,8 +32,8 @@ def read_codex(rollout, mtime):
     tot_cost = 0.0
     cost_events: list[CostEvent] = []
     per_model_map: dict[str, dict] = {}
-    legacy_tc_list: list[tuple[float, str, str, dict, dict, int, int]] = []
-    last_legacy_tot_sig: tuple[int, int, int] | None = None
+    legacy_tc_list: list[tuple[float, str, str, dict, int]] = []
+    last_legacy_tot_sig: tuple[int, ...] | None = None
     calls = 0
     gen_calls = 0
     first_tokens = []
@@ -47,7 +46,7 @@ def read_codex(rollout, mtime):
     prompt_title, prompt_title_explicit = "", False
     saw_modern = False
     task_serial = 0
-    event_positions: list[tuple[int, int]] = []
+    last_metered_task = None
 
     def _add_pm(m_raw: str, eff: str, c_p: int, c_i: int, c_c: int, c_o: int, c_cost: float) -> str:
         m_key = f"{m_raw} ({eff})" if eff else m_raw
@@ -55,8 +54,34 @@ def read_codex(rollout, mtime):
                         cache=c_c, out=c_o, cost=c_cost, cache_write=max(0, c_p - c_i - c_c))
         return canonical_model_label(m_key)
 
+    def _record_usage(ts, m_raw, eff, usage, task):
+        nonlocal calls, tot_in, tot_cw, tot_cache, tot_out, tot_think, split_ok, tot_cost, last_metered_task
+        calls += 1
+        prompt = int(usage.get("input_tokens") or 0)
+        cache = int(usage.get("cached_input_tokens") or 0)
+        cw = int(usage.get("cache_write_input_tokens") or 0)
+        inp = max(0, prompt - cache - cw)
+        out = int(usage.get("output_tokens") or 0)
+        reasoning = usage.get("reasoning_output_tokens")
+        think = int(reasoning or 0)
+        tot_in += prompt
+        tot_cw += cw
+        tot_cache += cache
+        tot_out += out
+        tot_think += think
+        split_ok &= (not out or reasoning is not None) and 0 <= think <= out
+        if prompt > 0 or out > 0:
+            cost = calc_call_cost(m_raw, inp, cache, out, cw, event_ts=ts)
+            tot_cost += cost
+            label = _add_pm(m_raw, eff, prompt, inp, cache, out, cost)
+            if cost > 0:
+                cost_events.append(CostEvent(round(ts, 3), round(cost, 8), model_quota_family(m_raw), "",
+                                            inp + cw, cache, out, int(task != last_metered_task), cw, label))
+                last_metered_task = task
+        return out
+
     try:
-        for record_index, line in enumerate(log_lines(rollout)):
+        for line in log_lines(rollout):
             try:
                 obj = _log_record(line)
             except Exception:
@@ -87,7 +112,7 @@ def read_codex(rollout, mtime):
                     ms = finite_number(pl.get("time_to_first_token_ms"), non_negative=True)
                     if ms is not None:
                         first_tokens.append(ms / 1000)
-                elif ev_type == "token_count":
+                elif ev_type == "token_count" and not saw_modern:
                     info = pl.get("info") or {}
                     tu_leg = info.get("total_token_usage") or {}
                     lu_leg = info.get("last_token_usage") or {}
@@ -95,10 +120,12 @@ def read_codex(rollout, mtime):
                         int(tu_leg.get("input_tokens") or 0),
                         int(tu_leg.get("cached_input_tokens") or 0),
                         int(tu_leg.get("output_tokens") or 0),
+                        int(tu_leg.get("cache_write_input_tokens") or 0),
+                        int(tu_leg.get("reasoning_output_tokens") or 0),
                     )
-                    if not saw_modern and any(sig) and sig != last_legacy_tot_sig:
+                    if any(sig) and sig != last_legacy_tot_sig:
                         last_legacy_tot_sig = sig
-                        legacy_tc_list.append((ts or mtime, model, effort, tu_leg, lu_leg, task_serial, record_index))
+                        legacy_tc_list.append((ts or mtime, model, effort, lu_leg, task_serial))
             elif typ == "response_item" and pl.get("type") in (
                 "custom_tool_call_output",
                 "function_call_output",
@@ -106,28 +133,7 @@ def read_codex(rollout, mtime):
                 last_req_ts = ts
             elif typ == "token_usage_record":
                 saw_modern = True
-                calls += 1
-                u = pl.get("usage") or {}
-                c_prompt = int(u.get("input_tokens") or 0)
-                c_cache = int(u.get("cached_input_tokens") or 0)
-                c_cw = int(u.get("cache_write_input_tokens") or 0)
-                c_in = max(0, c_prompt - c_cache - c_cw)
-                c_out = int(u.get("output_tokens") or 0)
-                c_think = int(u.get("reasoning_output_tokens") or 0)
-                tot_in += c_prompt
-                tot_cw += c_cw
-                tot_cache += c_cache
-                tot_out += c_out
-                split_ok &= (not c_out or u.get("reasoning_output_tokens") is not None) and 0 <= c_think <= c_out
-                tot_think += c_think
-                if c_prompt > 0 or c_out > 0:
-                    c_cost = calc_call_cost(model, c_in, c_cache, c_out, c_cw, event_ts=ts or mtime)
-                    tot_cost += c_cost
-                    label = _add_pm(model, effort, c_prompt, c_in, c_cache, c_out, c_cost)
-                    if c_cost > 0:
-                        cost_events.append(CostEvent(round(ts or mtime, 3), round(c_cost, 8), model_quota_family(model), "",
-                                            c_in + c_cw, c_cache, c_out, 0, c_cw, label))
-                        event_positions.append((record_index, task_serial))
+                c_out = _record_usage(ts or mtime, model, effort, pl.get("usage") or {}, task_serial)
                 if ts and last_req_ts and ts > last_req_ts and c_out > 0:
                     gen_calls += 1
                     gen_out += c_out
@@ -136,37 +142,12 @@ def read_codex(rollout, mtime):
     except Exception:
         return None
 
-    if legacy_tc_list:
-        for l_ts, l_mod, l_eff, tu_leg, lu_leg, l_task, l_index in legacy_tc_list:
-            calls += 1
-            c_prompt = int(lu_leg.get("input_tokens") or 0)
-            c_cache = int(lu_leg.get("cached_input_tokens") or 0)
-            c_cw = int(lu_leg.get("cache_write_input_tokens") or 0)
-            c_in = max(0, c_prompt - c_cache - c_cw)
-            c_out = int(lu_leg.get("output_tokens") or 0)
-            tot_in += c_prompt
-            tot_cw += c_cw
-            tot_cache += c_cache
-            tot_out += c_out
-            leg_think = lu_leg.get("reasoning_output_tokens")
-            split_ok &= (not c_out or leg_think is not None) and 0 <= int(leg_think or 0) <= c_out
-            tot_think += int(leg_think or 0)
-            if c_prompt > 0 or c_out > 0:
-                c_cost = calc_call_cost(l_mod, c_in, c_cache, c_out, c_cw, event_ts=l_ts or mtime)
-                tot_cost += c_cost
-                label = _add_pm(l_mod, l_eff, c_prompt, c_in, c_cache, c_out, c_cost)
-                if c_cost > 0:
-                    cost_events.append(CostEvent(round(l_ts, 3), round(c_cost, 8), model_quota_family(l_mod), "",
-                                        c_in + c_cw, c_cache, c_out, 0, c_cw, label))
-                    event_positions.append((l_index, l_task))
-
-    # Legacy records are priced after the scan, so use their original file order
-    # to select the first metered call of each task across both formats.
-    first_by_task = {}
-    for index, task in sorted(event_positions):
-        first_by_task.setdefault(task, index)
-    cost_events = [event._replace(turns=int(index == first_by_task[task]))
-                   for event, (index, task) in zip(cost_events, event_positions)]
+    if legacy_tc_list and not saw_modern:
+        for usage in legacy_tc_list:
+            _record_usage(*usage)
+    if not task_serial:
+        # Without task boundaries, each metered event is the available turn proxy.
+        cost_events = [event._replace(turns=1) for event in cost_events]
     uncached = max(0, tot_in - tot_cache - tot_cw)
     if tot_cost <= 0.0 and (uncached > 0 or tot_cache > 0 or tot_out > 0):
         tot_cost = calc_call_cost(model, uncached, tot_cache, tot_out, tot_cw, calls=max(1, calls), event_ts=mtime)

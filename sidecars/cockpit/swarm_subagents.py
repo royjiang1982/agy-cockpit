@@ -116,9 +116,6 @@ def discover_swarm_stubs(conv_id, app_dirs):
         for name, cid, member in workers:
             key = name.lower()
             mentions[cid] = max(mentions.get(cid, 0.0), prompts.get(key, 0.0), prompts.get("all", 0.0))
-            if cid in found:
-                found[cid]["swarm_activity_ts"] = max(found[cid]["swarm_activity_ts"], activity)
-                continue
             role = member.get("role") if isinstance(member.get("role"), str) else ""
             model = member.get("model") if isinstance(member.get("model"), str) else ""
             killed = member.get("killed") is True
@@ -126,6 +123,14 @@ def discover_swarm_stubs(conv_id, app_dirs):
             label = f"{name} ({role})" if role else name
             if title:
                 label = title if key in _MEMBER_ID.findall(title.lower()) else f"{title} ({name})"
+            if cid in found:
+                prior = found[cid]
+                prior["swarm_activity_ts"] = max(prior["swarm_activity_ts"], activity)
+                if killed:
+                    prior.update(killed=True, has_done_marker=True)
+                if title and not prior["has_swarm_task_title"]:
+                    prior.update(label=label, has_swarm_task_title=True)
+                continue
             found[cid] = dict(id=cid, agent="swarm", label=label, has_swarm_task_title=bool(title),
                               model_hint=model, killed=killed, step_ts=stamp, is_swarm=True,
                               swarm_role=role, swarm_activity_ts=activity, step_status=1, has_done_marker=killed)
@@ -134,10 +139,12 @@ def discover_swarm_stubs(conv_id, app_dirs):
 
 def merge_swarm_stub(found, stub):
     if stub["id"] in found:
-        found[stub["id"]].update({key: stub[key] for key in
-                                  ("is_swarm", "killed", "swarm_role", "prompt_ts", "swarm_activity_ts")})
+        prior = found[stub["id"]]
+        prior.update({key: stub[key] for key in ("is_swarm", "swarm_role", "swarm_activity_ts")})
+        prior["killed"] = bool(prior.get("killed") or stub["killed"])
+        prior["prompt_ts"] = max(prior.get("prompt_ts") or prior.get("step_ts") or 0.0, stub["prompt_ts"])
         if stub.get("has_swarm_task_title"):
-            found[stub["id"]]["label"] = stub["label"]
+            prior["label"] = stub["label"]
     else:
         found[stub["id"]] = stub
 
@@ -185,6 +192,8 @@ def native_stub_status(st, db_path, resolve_status):
                        and (ask_question_step(metadata or b"") or ask_question_step(payload or b"")))
             return native_worker_status(st, dict(last_step_status=status, waiting_ask_question=waiting,
                                                   is_idle=status not in ACTIVE_STEP_STATUSES), resolve_status)
+        if st["agent"] == "builtin":
+            return resolve_status(st)
     if swarm:
         stamp = st.get("swarm_activity_ts") or 0
         return "running" if stamp > 0 and time.time() - stamp < _ROSTER_ACTIVE_SEC else "done"
@@ -285,7 +294,10 @@ def finish_swarm_item(item, st, parent_cache, parent_id, worker_data, canonical_
         return
     item["fork_parent_overlap"] = overlap
     _subtract_usage(item, {key: sum(row.get(key, 0) for row in overlap) for key in _USAGE_FIELDS})
-    subtract = {canonical_model(row["model"]): row for row in overlap}
+    subtract = {}
+    for row in overlap:
+        delta = subtract.setdefault(canonical_model(row["model"]), Counter())
+        delta.update({key: row.get(key, 0) for key in _USAGE_FIELDS})
     adjusted = []
     for row in item["per_model"]:
         net = dict(row)

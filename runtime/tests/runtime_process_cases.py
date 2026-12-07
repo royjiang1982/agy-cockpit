@@ -7,6 +7,8 @@ import sys
 import tempfile
 import threading
 import time
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 from _runtime_fixture import TIMEOUT, isolated_env, isolated_runtime, signal_socket, write_rpc_server
 from agent_runtime import SubagentDaemon, terminate_proc_group
@@ -77,7 +79,28 @@ def host_reaper_cases():
                 assert not host_c.closed and host_c.process.poll() is None
             finally:
                 daemon_off.shutdown_all()
+    test_reentrant_shutdown_during_reaping()
     print("PASS: host_reaper_cases")
+
+
+def test_reentrant_shutdown_during_reaping():
+    with isolated_runtime() as root:
+        daemon = SubagentDaemon(socket_path=root / "reaper.sock", host_idle_timeout=10)
+
+        def poll():
+            # Reproduce shutdown interrupting the main thread while it holds the RLock.
+            daemon.shutdown_all()
+            return None
+
+        host = Mock(
+            closed=False, lock=threading.RLock(), process=SimpleNamespace(poll=poll),
+            active_turns=[object()], retire_after_turn=False, last_used_monotonic=0,
+        )
+        daemon.pools["busy"] = [host]
+        daemon.all_hosts.add(host)
+        assert evict_idle_hosts(daemon, now=100) == 0
+        host.shutdown.assert_called_once_with()
+        assert daemon.stopping.is_set() and not daemon.pools and not daemon.all_hosts
 
 
 def _assert_pid_reaped(pid):

@@ -17,7 +17,7 @@ HOURS_5 = 18000
 WEEK = 604800
 _MIN_SAMPLE_AGE = 300
 _MIN_DELTA_USED = 0.05
-EVENT_TIMING_REV = 2
+EVENT_TIMING_REV = 3
 _DEFAULT_WINDOWS = {
     "gemini-5h": HOURS_5, "gemini-weekly": WEEK, "3p-5h": HOURS_5, "3p-weekly": WEEK,
     "codex-5h": HOURS_5, "codex-weekly": WEEK, "grok-weekly": WEEK,
@@ -37,8 +37,9 @@ def _legacy_codex(bid, info):
 
 
 def cached_event_mtime(key, mtime, timing_rev):
-    # Re-read extant logs after the timestamp fix; retain history whose logs are gone.
-    changed = timing_rev != EVENT_TIMING_REV and key.startswith(("agy_tr:", "grok:"))
+    # Re-read extant logs for corrected events; retain history whose logs are gone.
+    changed = (timing_rev != EVENT_TIMING_REV and key.startswith(("agy_tr:", "codex:"))
+               or timing_rev not in (2, EVENT_TIMING_REV) and key.startswith("grok:"))
     return float(mtime) - int(changed)
 
 
@@ -146,8 +147,8 @@ class WindowCosts:
                 self.totals[bid] += cost
                 if uid == UNPLACED_UID:
                     self._unplaced.add(bid)
-            if ts <= window.observed and ((window.trusted and in_window) or
-                                          (window.delta is not None and window.delta.base_ts < ts)):
+            if (in_window and ts <= window.observed and
+                    (window.trusted or (window.delta is not None and window.delta.base_ts < ts))):
                 _, amount = self.estimates[bid]
                 self.estimates[bid] = (window, amount + cost)
 

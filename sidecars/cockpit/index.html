@@ -29,7 +29,6 @@
     --cyan-text: color-mix(in srgb, var(--cyan) 62%, #ffffff);
     --badge-bg: color-mix(in srgb, var(--cyan) 14%, transparent);
     --badge-border: color-mix(in srgb, var(--cyan) 30%, transparent);
-    --spin-track: color-mix(in srgb, var(--cyan) 25%, transparent);
     --blue: #4c9aff;
     --green: #4cc86b;
     --yellow: #f5cd47;
@@ -40,7 +39,31 @@
     --brand-codex: #10a37f;
     --brand-droid: #a78bfa;
     --brand-grok: #f472b6;
-    --ring-track: var(--track-bg);
+  }
+  :root[data-theme="light"] {
+    --cyan-text: color-mix(in srgb, var(--cyan) 84%, #000000);
+    --card: color-mix(in srgb, var(--bg) 65%, #ffffff);
+    --card-hi: color-mix(in srgb, #000000 6%, var(--bg));
+    --popover-bg: #ffffff;
+    --popover-border: color-mix(in srgb, var(--text) 18%, #ffffff);
+    --popover-cell: color-mix(in srgb, var(--text) 4.5%, #ffffff);
+    --popover-shadow: 0 10px 28px rgba(0, 0, 0, 0.16), 0 0 0 1px rgba(0, 0, 0, 0.06);
+    --border: color-mix(in srgb, var(--text) 14%, var(--card));
+    --divider: color-mix(in srgb, var(--text) 8%, transparent);
+    --pill-bg: color-mix(in srgb, var(--text) 6%, transparent);
+    --track-bg: color-mix(in srgb, var(--text) 11%, var(--bg));
+    --muted: color-mix(in srgb, var(--text) 65%, var(--bg));
+    --dim: color-mix(in srgb, var(--text) 45%, var(--bg));
+    --blue: #0066cc;
+    --green: #1a7f37;
+    --yellow: #9a6700;
+    --orange: #bc4c00;
+    --red: #cf222e;
+    --brand-gemini: #1a73e8;
+    --brand-claude: #c6613f;
+    --brand-codex: #0e7c5a;
+    --brand-droid: #7c3aed;
+    --brand-grok: #db2777;
   }
   * { box-sizing: border-box; }
   html, body {
@@ -137,52 +160,25 @@
   .c-muted { color: var(--muted); }
   .c-dim { color: var(--dim); }
 
-  /* Layer 1: Header Bar */
-  .hdr {
-    background: var(--card);
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    padding: 6px 8px;
-  }
-  .hdr-main {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 6px;
-  }
-  .conv-title {
-    font-size: 12px;
-    font-weight: 700;
-    color: var(--text);
+  /* Transient Error / Stale Banner (hidden when healthy) */
+  .status-err {
+    padding: 4px 8px;
+    border-radius: 6px;
+    border: 1px solid color-mix(in srgb, var(--orange) 36%, transparent);
+    background: color-mix(in srgb, var(--orange) 10%, transparent);
+    color: var(--orange);
+    font-size: 10px;
+    line-height: 1.3;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
-  }
-  .model-badge {
     flex-shrink: 0;
-    font-size: 10px;
-    font-weight: 600;
-    color: var(--cyan);
-    background: var(--badge-bg);
-    border: 1px solid var(--badge-border);
-    padding: 1px 6px;
-    border-radius: 999px;
   }
-  .hdr-sub {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 4px;
-    margin-top: 5px;
-    padding-top: 4px;
-    border-top: 1px solid var(--divider);
-    font-size: 10px;
-  }
-  .cache-ttl {
-    color: var(--muted);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
+  .status-err[hidden] { display: none; }
+  .status-err.is-err {
+    border-color: color-mix(in srgb, var(--red) 40%, transparent);
+    background: color-mix(in srgb, var(--red) 12%, transparent);
+    color: var(--red);
   }
 
   /* Layer 2: 2x2 Hero KPI Grid (Core Glanceable Metrics) */
@@ -278,18 +274,6 @@
     border-color: var(--badge-border);
     outline: none;
   }
-  .tk-cost {
-    font-size: 9.5px;
-    font-weight: 700;
-    color: var(--text);
-    white-space: nowrap;
-  }
-  .kpi-unit {
-    font-size: 10.5px;
-    font-weight: 500;
-    color: var(--muted);
-    margin-left: 2px;
-  }
   .kpi-sub {
     font-size: 10px;
     color: var(--muted);
@@ -300,72 +284,6 @@
   .kpi-sub strong {
     color: var(--text);
     font-weight: 600;
-  }
-
-  /* Layer 3: Token Breakdown Card */
-  .section-card {
-    background: var(--card);
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    padding: 7px 8px;
-  }
-  .tk-table {
-    width: 100%;
-    border-collapse: collapse;
-    table-layout: fixed;
-  }
-  .tk-table th {
-    font-size: 10px;
-    color: var(--muted);
-    font-weight: 600;
-    padding: 0 2px 5px;
-    border-bottom: 1px solid var(--border);
-    text-align: right;
-    white-space: nowrap;
-  }
-  .tk-table th:first-child {
-    text-align: left;
-    width: 31%;
-  }
-  .tk-table th:nth-child(2) { width: 23%; }
-  .tk-table th:nth-child(3) { width: 24%; }
-  .tk-table th:nth-child(4) { width: 22%; }
-  .tk-table td {
-    padding: 3.5px 2px;
-    text-align: right;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-  .row-primary td {
-    padding-top: 6px;
-    font-size: 12px;
-    font-weight: 700;
-    color: var(--text);
-  }
-  .row-primary td:first-child {
-    text-align: left;
-    font-family: -apple-system, BlinkMacSystemFont, sans-serif;
-    font-size: 11px;
-    font-weight: 600;
-    color: var(--text);
-  }
-  .row-child td {
-    font-size: 11px;
-    color: var(--muted);
-    padding-top: 1.5px;
-    padding-bottom: 2px;
-  }
-  .row-child td:first-child {
-    text-align: left;
-    padding-left: 8px;
-    font-family: -apple-system, BlinkMacSystemFont, sans-serif;
-    font-size: 10.5px;
-    color: var(--muted);
-  }
-  .row-divider td {
-    border-bottom: 1px solid var(--border);
-    padding-bottom: 5px;
   }
 
   /* Layer 4: Collapsible Boxes */
@@ -561,32 +479,19 @@
     font-size: 8px;
     color: var(--dim);
   }
-  .cal-chart--month .cal-bar-col.is-selected .cal-bar-val,
-  .cal-chart--month .cal-bar-col.is-selected .cal-bar-tok,
-  .cal-chart--month .cal-bar-col.is-selected .cal-bar-usd,
   .cal-chart--month .cal-bar-col.is-month-anchor .cal-bar-val,
   .cal-chart--month .cal-bar-col.is-month-anchor .cal-bar-tok,
   .cal-chart--month .cal-bar-col.is-month-anchor .cal-bar-usd {
     overflow: visible;
     max-width: none;
   }
-  .cal-chart--month .cal-bar-col:first-child.is-selected .cal-bar-val,
   .cal-chart--month .cal-bar-col:first-child.is-month-anchor .cal-bar-val {
     align-self: flex-start;
     align-items: flex-start;
   }
-  .cal-chart--month .cal-bar-col:last-child.is-selected .cal-bar-val,
   .cal-chart--month .cal-bar-col:last-child.is-month-anchor .cal-bar-val {
     align-self: flex-end;
     align-items: flex-end;
-  }
-  .cal-bar-col.is-selected .cal-bar-tok {
-    color: var(--text);
-    font-weight: 700;
-  }
-  .cal-bar-col.is-selected .cal-bar-usd {
-    color: var(--muted);
-    font-weight: 600;
   }
   .cal-bar-track {
     width: 100%;
@@ -610,10 +515,6 @@
   .cal-bar-col:hover .cal-bar-fill {
     background: color-mix(in srgb, var(--cyan) 46%, var(--pill-bg));
   }
-  .cal-bar-col.is-selected .cal-bar-fill {
-    background: color-mix(in srgb, var(--cyan) 72%, var(--card));
-    box-shadow: none;
-  }
   .cal-bar-col.is-zero .cal-bar-fill {
     border-radius: 1px;
     background: var(--divider);
@@ -623,11 +524,6 @@
   .cal-bar-col.is-zero:hover .cal-bar-fill {
     background: var(--dim);
     opacity: 0.65;
-  }
-  .cal-bar-col.is-zero.is-selected .cal-bar-fill {
-    background: var(--cyan);
-    opacity: 0.75;
-    box-shadow: none;
   }
   .cal-bar-lbl {
     font-size: 9px;
@@ -644,40 +540,6 @@
   .cal-chart--month .cal-bar-col:last-child .cal-bar-lbl { align-self: flex-end; }
   .cal-bar-col.is-zero .cal-bar-lbl {
     opacity: 0.65;
-  }
-  .cal-bar-col.is-selected .cal-bar-lbl {
-    color: var(--text);
-    font-weight: 700;
-    opacity: 1;
-  }
-  .cal-sel-hdr {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 6px;
-    padding: 5px 2px 4px;
-    font-size: 10px;
-    border-bottom: 1px solid var(--border);
-  }
-  .cal-sel-left {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    color: var(--text);
-    font-weight: 600;
-  }
-  .cal-sel-turns {
-    color: var(--muted);
-    font-weight: 400;
-  }
-  .cal-sel-right {
-    flex-shrink: 0;
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    white-space: nowrap;
-    color: var(--muted);
   }
   .cal-sep {
     color: var(--dim);
@@ -769,40 +631,6 @@
     font-size: 10px;
     color: var(--dim);
   }
-  .list-toggle-btn {
-    width: 100%;
-    margin-top: 1px;
-    padding: 2px 0 0;
-    border: none;
-    border-radius: 4px;
-    background: transparent;
-    color: var(--dim);
-    font-family: inherit;
-    font-size: 10px;
-    line-height: 1;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    cursor: pointer;
-    transition: color 0.12s ease, background-color 0.12s ease;
-  }
-  .list-toggle-btn:hover {
-    color: var(--cyan);
-    background: var(--pill-bg);
-  }
-  .list-toggle-btn:focus-visible {
-    outline: 1.5px solid var(--cyan);
-    outline-offset: 1px;
-  }
-  .list-toggle-btn svg {
-    width: 12px;
-    height: 12px;
-    display: block;
-    transition: transform 0.14s ease;
-  }
-  .list-toggle-btn[aria-expanded="true"] svg {
-    transform: rotate(180deg);
-  }
   /* Model Board Bar Chart (All Bars Highlighted + Hover Popover) */
   .mb-panel {
     margin-top: 5px;
@@ -850,12 +678,6 @@
   }
 
   /* Per-Turn Interactive SVG Line Chart (Header Tabs + Hover Popover) */
-  .turn-dur-tag {
-    margin-left: 4px;
-    font-size: 9.5px;
-    color: var(--muted);
-    white-space: nowrap;
-  }
   .turn-tabs {
     margin-left: auto;
   }
@@ -909,10 +731,6 @@
     stroke-linecap: round;
     stroke-linejoin: round;
   }
-  .turn-line--out {
-    stroke: var(--yellow);
-    stroke-width: 1.65;
-  }
   .turn-line--hit {
     stroke: var(--green);
     stroke-width: 1.65;
@@ -934,17 +752,8 @@
     stroke-width: 1.2;
     pointer-events: none;
   }
-  .turn-dot--out {
-    fill: var(--yellow);
-  }
   .turn-dot--hit {
     fill: var(--green);
-  }
-  .turn-sel-dot--out {
-    fill: var(--yellow);
-    stroke: var(--card);
-    stroke-width: 1.4;
-    pointer-events: none;
   }
   .turn-sel-dot--hit {
     fill: var(--green);
@@ -1282,28 +1091,12 @@
     background: color-mix(in srgb, var(--red) 14%, transparent);
     border: 1px solid color-mix(in srgb, var(--red) 32%, transparent);
   }
-  .sub-agent {
-    font-size: 8.5px;
-    color: var(--dim);
-    white-space: nowrap;
-    flex-shrink: 0;
-  }
   .sub-empty {
     margin-top: 6px;
     padding: 4px 2px 2px;
     font-size: 10.5px;
     color: var(--dim);
     text-align: center;
-  }
-  .sub-val {
-    display: block;
-    font-size: 9.5px;
-    color: var(--muted);
-    font-weight: 400;
-    line-height: 1.15;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
   }
 
   /* Layer 6: Single-row quota foot bar + details drawer */
@@ -1569,6 +1362,7 @@
 </head>
 <body>
 <div class="wrap">
+  <div class="status-err mono" id="statusErr" role="alert" hidden></div>
   <!-- Layer 2: 2x2 Hero KPI Grid (Glanceable in 0.5s) -->
   <div class="hero-grid">
     <!-- Hero 1: Context Occupancy -->
@@ -1780,27 +1574,46 @@
     element.innerHTML = html;
     renderedHtml.set(element, html);
   }
+  let statusErrorVisible = false;
   function showStatusError(error) {
     const status = error && error.status;
-    const text = status === 401 ? '⚠️ 网关鉴权失效 (401)' :
-      (status === 502 || status === 503) ? `⏳ 服务重载中 (${status})` :
-      error && error.kind === 'timeout' ? '⚠️ 请求超时，保留上次数据' :
-      error && error.kind === 'stale' ? '⏳ 数据刷新繁忙，保留上次数据' :
-      status ? `⚠️ 服务请求失败 (${status})` : '⚠️ 连接异常，保留上次数据';
-    const label = document.getElementById('cacheTtl');
-    if (label) {
-      label.textContent = text;
-      label.className = 'cache-ttl mono c-orange';
-      label.title = error && error.message || text;
+    const isSoft = (error && (error.kind === 'stale' || error.kind === 'timeout')) || status === 502 || status === 503;
+    const text = status === 401 ? '网关鉴权失效 (401)' :
+      (status === 502 || status === 503) ? `服务重载中 (${status})` :
+      error && error.kind === 'timeout' ? '请求超时，保留上次数据' :
+      error && error.kind === 'stale' ? '数据刷新繁忙，保留上次数据' :
+      error && error.kind === 'message' && error.message ? error.message :
+      status ? `服务请求失败 (${status})` : '连接异常，保留上次数据';
+    const el = document.getElementById('statusErr');
+    if (!el) return;
+    el.textContent = text;
+    el.title = (error && error.message) || text;
+    el.classList.toggle('is-err', !isSoft);
+    el.hidden = false;
+    statusErrorVisible = true;
+  }
+  function clearStatusError() {
+    if (!statusErrorVisible) return;
+    const el = document.getElementById('statusErr');
+    if (el) {
+      el.hidden = true;
+      el.textContent = '';
+      el.title = '';
     }
+    statusErrorVisible = false;
   }
   async function request(url, options = {}, format = 'json', timeoutMs = 4500) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
       const response = await fetch(url, { ...options, signal: controller.signal });
+      const etag = response.headers && typeof response.headers.get === 'function' ? (response.headers.get('ETag') || '') : '';
+      if (format === 'status' && response.status === 304) {
+        return { notModified: true, etag };
+      }
       const body = await response.text();
       if (!response.ok) throw Object.assign(new Error(body.slice(0, 240) || response.statusText), { status: response.status });
+      if (format === 'status') return { notModified: false, body, etag };
       return format === 'text' ? body : JSON.parse(body);
     } catch (error) {
       if (controller.signal.aborted) throw Object.assign(new Error('请求超时'), { kind: 'timeout' });
@@ -1816,9 +1629,24 @@
     const v = Number(n || 0);
     if (v >= 999995) return (v / 1000000).toFixed(2) + 'M';
     if (v >= 100000 && v % 10000 === 0) return (v / 1000).toFixed(0) + 'k';
-    if (v >= 100000) return (v / 1000).toFixed(1) + 'k';
     if (v >= 1000) return (v / 1000).toFixed(1) + 'k';
     return String(v);
+  }
+  function fmtCalTok(n) {
+    const v = Number(n || 0);
+    if (v >= 9995000000) return (v / 1000000000).toFixed(1) + 'B';
+    if (v >= 999500000) return (v / 1000000000).toFixed(2) + 'B';
+    if (v >= 99950000) return Math.round(v / 1000000) + 'M';
+    if (v >= 999500) return (v / 1000000).toFixed(1) + 'M';
+    if (v >= 99950) return Math.round(v / 1000) + 'k';
+    if (v >= 1000) return (v / 1000).toFixed(1) + 'k';
+    return String(v);
+  }
+  function fmtCompactUsd(v, prefix, { t2 = 10, t1 = 100, locale = false, kLimit = Infinity } = {}) {
+    if (v < t2) return prefix + v.toFixed(2);
+    if (v < t1) return prefix + v.toFixed(1);
+    if (v < kLimit) return prefix + (locale ? Math.round(v).toLocaleString('en-US') : Math.round(v));
+    return prefix + (v / 1000).toFixed(1) + 'k';
   }
   function fmtUsd(n) {
     if (n == null) return '—';
@@ -1833,9 +1661,17 @@
     const v = Number(n);
     if (v <= 0) return '$0';
     if (v < 0.01) return '<$0.01';
-    if (v < 10) return '$' + v.toFixed(2);
-    if (v < 100) return '$' + v.toFixed(1);
-    return '$' + Math.round(v);
+    return fmtCompactUsd(v, '$');
+  }
+  function fmtEstUsd(val) {
+    if (!Number.isFinite(val) || val <= 0) return '--';
+    return fmtCompactUsd(val, '~$', { locale: true });
+  }
+  function fmtCalUsd(n) {
+    const v = Number(n || 0);
+    if (v <= 0) return '$0.00';
+    if (v < 0.01) return '<$0.01';
+    return fmtCompactUsd(v, '$', { t2: 9.995, t1: 99.95, kLimit: 9999.5 });
   }
   function ctxClass(p, used, limit) {
     const lim = (typeof limit === 'number' && limit > 0) ? limit : 300000;
@@ -1883,12 +1719,6 @@
     const usedFrac = b.estimate_mode === 'delta' ? b.estimate_used_frac : (Number.isFinite(b.pct) ? (100 - b.pct) / 100 : null);
     const total = Number.isFinite(usedFrac) && usedFrac >= 0.0005 ? b.estimate_usd / usedFrac : null;
     return Number.isFinite(total) ? total : null;
-  }
-  function fmtEstUsd(val) {
-    if (!Number.isFinite(val) || val <= 0) return '--';
-    if (val < 10) return '~$' + val.toFixed(2);
-    if (val < 100) return '~$' + val.toFixed(1);
-    return '~$' + Math.round(val).toLocaleString('en-US');
   }
   function agentMinPct(qMap, prefix) {
     const pcts = [];
@@ -1953,6 +1783,12 @@
   let latestModelObj = null;
   let quotaRefreshing = false;
   let quotaRefreshError = '';
+  let quotaDrawerDirty = true;
+
+  function isQuotaDrawerOpen() {
+    const drawer = document.getElementById('quotaDrawer');
+    return Boolean(drawer && drawer.classList.contains('open'));
+  }
 
   function quotaCacheExpired(maxAgeSec = QUOTA_CACHE_TTL_SEC) {
     if (latestQuotaFetchedAt <= 0) return true;
@@ -2025,29 +1861,15 @@
     }
   }
 
-  function renderQuotaFootBar(q, modelObj) {
-    if (modelObj !== undefined) latestModelObj = modelObj;
-    const mName = ((latestModelObj && (latestModelObj.name || latestModelObj.short)) || '').toLowerCase();
-    const is3p = mName.includes('claude') || mName.includes('opus') || mName.includes('sonnet') || mName.includes('gpt');
-    const isGemini = !is3p && mName.length > 0;
-    const qMap = q || {};
-    latestQuotaMap = qMap;
+  function renderQuotaDrawer() {
+    const qMap = latestQuotaMap || {};
     const cards = [];
     let totEstWeek = 0;
     let totEstMonth = 0;
     let partialEstimates = false;
     for (const agent of FOOT_AGENTS) {
       const installed = !agent.optional || Boolean(qMap[agent.flag] && qMap[agent.flag].installed);
-      const el = document.getElementById(agent.id);
-      if (el) el.style.display = installed ? 'flex' : 'none';
       if (!installed) continue;
-      const minPct = agentMinPct(qMap, agent.prefix);
-      paintFootRing(agent.ring, minPct);
-      if (el) {
-        const pctTxt = minPct == null ? '--' : (minPct >= 99.95 ? '100%' : minPct.toFixed(0) + '%');
-        el.title = agent.name + ' 最低剩余: ' + pctTxt + ' (点击展开详情)';
-        el.classList.toggle('active', (agent.prefix === 'gemini' && isGemini) || (agent.prefix === '3p' && is3p));
-      }
       const wEst = estWeeklyUsd(qMap, agent.prefix);
       const mEst = estMonthlyUsd(qMap, agent.prefix);
       if (wEst == null || mEst == null) partialEstimates = true;
@@ -2061,10 +1883,35 @@
     if (sum) {
       const uw = fmtEstUsd(totEstWeek > 0 ? totEstWeek : null);
       const um = fmtEstUsd(totEstMonth > 0 ? totEstMonth : null);
-      sum.innerHTML = `周 <strong class="c-text">${uw}</strong> · 月 <strong class="c-text">${um}</strong>${partialEstimates ? ' · 部分缺项' : ''}`;
+      setHtml(sum, `周 <strong class="c-text">${uw}</strong> · 月 <strong class="c-text">${um}</strong>${partialEstimates ? ' · 部分缺项' : ''}`);
       sum.title = '仅合计可估算的 Agent，不是官方额度';
     }
     updateQuotaRefreshBtn();
+    quotaDrawerDirty = false;
+  }
+
+  function renderQuotaFootBar(q, modelObj, { skipDrawer = false } = {}) {
+    if (modelObj !== undefined) latestModelObj = modelObj;
+    const mName = ((latestModelObj && (latestModelObj.name || latestModelObj.short)) || '').toLowerCase();
+    const is3p = mName.includes('claude') || mName.includes('opus') || mName.includes('sonnet') || mName.includes('gpt');
+    const isGemini = !is3p && mName.length > 0;
+    const qMap = q || {};
+    latestQuotaMap = qMap;
+    for (const agent of FOOT_AGENTS) {
+      const installed = !agent.optional || Boolean(qMap[agent.flag] && qMap[agent.flag].installed);
+      const el = document.getElementById(agent.id);
+      if (el) el.style.display = installed ? 'flex' : 'none';
+      if (!installed) continue;
+      const minPct = agentMinPct(qMap, agent.prefix);
+      paintFootRing(agent.ring, minPct);
+      if (el) {
+        const pctTxt = minPct == null ? '--' : (minPct >= 99.95 ? '100%' : minPct.toFixed(0) + '%');
+        el.title = agent.name + ' 最低剩余: ' + pctTxt + ' (点击展开详情)';
+        el.classList.toggle('active', (agent.prefix === 'gemini' && isGemini) || (agent.prefix === '3p' && is3p));
+      }
+    }
+    quotaDrawerDirty = true;
+    if (!skipDrawer) renderQuotaDrawer();
   }
   function setQuotaDrawer(open, { userInitiated = false } = {}) {
     const drawer = document.getElementById('quotaDrawer');
@@ -2079,6 +1926,7 @@
       bar.setAttribute('aria-expanded', open ? 'true' : 'false');
     }
     if (caret) caret.textContent = open ? '▾' : '▴';
+    if (open && quotaDrawerDirty) renderQuotaDrawer();
     if (open) { const close = document.getElementById('qdClose'); if (close) close.focus(); }
     if (open && !wasOpen && userInitiated) {
       triggerQuotaRefresh({ manual: false });
@@ -2149,65 +1997,15 @@
     const fg = seeds.foreground || (isDark ? '#cccccc' : '#101010');
     const primary = seeds.primary || '#007acc';
 
-    const root = document.documentElement.style;
+    const docEl = document.documentElement;
+    if (!docEl || !docEl.style) return;
+    if (docEl.dataset) docEl.dataset.theme = isDark ? 'dark' : 'light';
+    else if (typeof docEl.setAttribute === 'function') docEl.setAttribute('data-theme', isDark ? 'dark' : 'light');
+    const root = docEl.style;
     root.colorScheme = isDark ? 'dark' : 'light';
     root.setProperty('--bg', bg);
     root.setProperty('--text', fg);
     root.setProperty('--cyan', primary);
-
-    if (isDark) {
-      root.setProperty('--cyan-text', 'color-mix(in srgb, var(--cyan) 62%, #ffffff)');
-      root.setProperty('--card', 'color-mix(in srgb, #ffffff 5.5%, var(--bg))');
-      root.setProperty('--card-hi', 'color-mix(in srgb, #ffffff 9%, var(--bg))');
-      root.setProperty('--popover-bg', 'color-mix(in srgb, #dce8f8 12%, var(--bg))');
-      root.setProperty('--popover-border', 'color-mix(in srgb, var(--text) 24%, var(--card))');
-      root.setProperty('--popover-cell', 'color-mix(in srgb, #000000 22%, var(--popover-bg))');
-      root.setProperty('--popover-shadow', '0 12px 32px rgba(0, 0, 0, 0.68), 0 0 0 1px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.07)');
-      root.setProperty('--border', 'color-mix(in srgb, var(--text) 12%, var(--card))');
-      root.setProperty('--divider', 'color-mix(in srgb, var(--text) 6%, transparent)');
-      root.setProperty('--pill-bg', 'color-mix(in srgb, var(--text) 7%, transparent)');
-      root.setProperty('--track-bg', 'color-mix(in srgb, #000000 38%, var(--bg))');
-      root.setProperty('--foot-bg', 'color-mix(in srgb, var(--bg) 92%, transparent)');
-      root.setProperty('--muted', 'color-mix(in srgb, var(--text) 62%, var(--bg))');
-      root.setProperty('--dim', 'color-mix(in srgb, var(--text) 42%, var(--bg))');
-      root.setProperty('--blue', '#4c9aff');
-      root.setProperty('--green', '#4cc86b');
-      root.setProperty('--yellow', '#f5cd47');
-      root.setProperty('--orange', '#fea362');
-      root.setProperty('--red', '#f87168');
-      root.setProperty('--brand-gemini', '#4c9aff');
-      root.setProperty('--brand-claude', '#d97757');
-      root.setProperty('--brand-codex', '#10a37f');
-      root.setProperty('--brand-droid', '#a78bfa');
-      root.setProperty('--brand-grok', '#f472b6');
-      root.setProperty('--ring-track', 'var(--track-bg)');
-    } else {
-      root.setProperty('--cyan-text', 'color-mix(in srgb, var(--cyan) 84%, #000000)');
-      root.setProperty('--card', 'color-mix(in srgb, var(--bg) 65%, #ffffff)');
-      root.setProperty('--card-hi', 'color-mix(in srgb, #000000 6%, var(--bg))');
-      root.setProperty('--popover-bg', '#ffffff');
-      root.setProperty('--popover-border', 'color-mix(in srgb, var(--text) 18%, #ffffff)');
-      root.setProperty('--popover-cell', 'color-mix(in srgb, var(--text) 4.5%, #ffffff)');
-      root.setProperty('--popover-shadow', '0 10px 28px rgba(0, 0, 0, 0.16), 0 0 0 1px rgba(0, 0, 0, 0.06)');
-      root.setProperty('--border', 'color-mix(in srgb, var(--text) 14%, var(--card))');
-      root.setProperty('--divider', 'color-mix(in srgb, var(--text) 8%, transparent)');
-      root.setProperty('--pill-bg', 'color-mix(in srgb, var(--text) 6%, transparent)');
-      root.setProperty('--track-bg', 'color-mix(in srgb, var(--text) 11%, var(--bg))');
-      root.setProperty('--foot-bg', 'color-mix(in srgb, var(--bg) 92%, transparent)');
-      root.setProperty('--muted', 'color-mix(in srgb, var(--text) 65%, var(--bg))');
-      root.setProperty('--dim', 'color-mix(in srgb, var(--text) 45%, var(--bg))');
-      root.setProperty('--blue', '#0066cc');
-      root.setProperty('--green', '#1a7f37');
-      root.setProperty('--yellow', '#9a6700');
-      root.setProperty('--orange', '#bc4c00');
-      root.setProperty('--red', '#cf222e');
-      root.setProperty('--brand-gemini', '#1a73e8');
-      root.setProperty('--brand-claude', '#c6613f');
-      root.setProperty('--brand-codex', '#0e7c5a');
-      root.setProperty('--brand-droid', '#7c3aed');
-      root.setProperty('--brand-grok', '#db2777');
-      root.setProperty('--ring-track', 'var(--track-bg)');
-    }
   }
 
   try {
@@ -2267,26 +2065,6 @@
   let calMode = safeGetStorage('sessionStorage', 'agy_cal_mode') || 'day';
   if (!CAL_MODES.includes(calMode)) calMode = 'day';
   let latestCalendar = null;
-
-  function fmtCalTok(n) {
-    const v = Number(n || 0);
-    if (v >= 9995000000) return (v / 1000000000).toFixed(1) + 'B';
-    if (v >= 999500000) return (v / 1000000000).toFixed(2) + 'B';
-    if (v >= 99950000) return Math.round(v / 1000000) + 'M';
-    if (v >= 999500) return (v / 1000000).toFixed(1) + 'M';
-    if (v >= 99950) return Math.round(v / 1000) + 'k';
-    if (v >= 1000) return (v / 1000).toFixed(1) + 'k';
-    return String(v);
-  }
-  function fmtCalUsd(n) {
-    const v = Number(n || 0);
-    if (v <= 0) return '$0.00';
-    if (v < 0.01) return '<$0.01';
-    if (v < 9.995) return '$' + v.toFixed(2);
-    if (v < 99.95) return '$' + v.toFixed(1);
-    if (v < 9999.5) return '$' + Math.round(v);
-    return '$' + (v / 1000).toFixed(1) + 'k';
-  }
 
   function syncCalTabs() {
     CAL_MODES.forEach(m => {
@@ -2349,7 +2127,6 @@
       }
     }
   }
-  const LIST_TOP_LIMIT = 4;
   const CAL_TIP_MODEL_LIMIT = 8;
   let latestCalItems = [];
 
@@ -2468,7 +2245,7 @@
     if (!bucketData || typeof bucketData !== 'object') {
       latestCalItems = [];
       if (sumTitleEl) sumTitleEl.textContent = '日历';
-      if (badgeEl) badgeEl.textContent = '--';
+      if (badgeEl) setHtml(badgeEl, '--');
       setHtml(panelEl, '');
       if (activeTipSource && activeTipSource.kind === 'cal') hideChartTip();
       return;
@@ -2987,7 +2764,6 @@
   ];
   const TURN_METRIC_KEYS = TURN_METRICS.map(m => m.key);
   let turnMetric = safeGetStorage('sessionStorage', 'agy_turn_metric') || 'prompt';
-  if (turnMetric === 'out' || turnMetric === 'hit_pct') turnMetric = 'prompt';
   if (!TURN_METRIC_KEYS.includes(turnMetric)) turnMetric = 'prompt';
   let latestTurnsDesc = [];
   let latestTurnPts = [];
@@ -3024,8 +2800,7 @@
   }
   function fmtTurnYTick(metricKey, v) {
     if (!Number.isFinite(v)) return '0';
-    if (metricKey === 'ctx' || metricKey === 'prompt' || metricKey === 'out') return v <= 0 ? '0' : fmtCalTok(Math.round(v));
-    if (metricKey === 'hit_pct') return Math.round(v) + '%';
+    if (metricKey === 'ctx' || metricKey === 'prompt') return v <= 0 ? '0' : fmtCalTok(Math.round(v));
     if (metricKey === 'tps') return v <= 0 ? '0' : (v >= 10 ? String(Math.round(v)) : v.toFixed(1));
     if (metricKey === 'ttft') return v <= 0 ? '0' : (v >= 10 ? Math.round(v) + 's' : v.toFixed(1) + 's');
     if (metricKey === 'dur') return v <= 0 ? '0' : fmtDur(v);
@@ -3033,8 +2808,7 @@
   }
   function fmtTurnMetricVal(metricKey, v) {
     if (v == null || !Number.isFinite(v)) return '—';
-    if (metricKey === 'ctx' || metricKey === 'prompt' || metricKey === 'out') return fmtK(v);
-    if (metricKey === 'hit_pct') return v.toFixed(1) + '%';
+    if (metricKey === 'ctx' || metricKey === 'prompt') return fmtK(v);
     if (metricKey === 'tps') return v.toFixed(1) + ' t/s';
     if (metricKey === 'ttft') return v.toFixed(1) + 's';
     if (metricKey === 'dur') return fmtDur(v);
@@ -3135,7 +2909,6 @@
     const line = layer.querySelector('.turn-guide');
     const halo = layer.querySelector('.turn-sel-halo');
     const dot = layer.querySelector('.turn-sel-dot');
-    const dotOut = layer.querySelector('.turn-sel-dot--out');
     const dotHit = layer.querySelector('.turn-sel-dot--hit');
     const xStr = pt.x.toFixed(1);
     if (line) {
@@ -3147,7 +2920,6 @@
     if (pt.combo) {
       if (halo) halo.style.display = 'none';
       if (dot) dot.style.display = 'none';
-      if (dotOut) dotOut.style.display = 'none';
       if (dotHit) {
         if (pt.yHit !== null) {
           dotHit.style.display = '';
@@ -3158,7 +2930,6 @@
         }
       }
     } else {
-      if (dotOut) dotOut.style.display = 'none';
       if (dotHit) dotHit.style.display = 'none';
       if (dot) dot.style.display = '';
       if (pt.y !== null) {
@@ -3447,7 +3218,6 @@
             <line class="turn-guide" x1="0" y1="${PAD_T}" x2="0" y2="${BASE_Y}" />
             <circle class="turn-sel-halo" cx="0" cy="0" r="6.5" />
             <circle class="turn-sel-dot" cx="0" cy="0" r="3.8" />
-            <circle class="turn-sel-dot--out" cx="0" cy="0" r="3.5" style="display:none" />
             <circle class="turn-sel-dot--hit" cx="0" cy="0" r="3.5" style="display:none" />
           </g>
           ${xLabelsHtml}
@@ -3534,6 +3304,9 @@
   const tokenParam = sidecarToken ? '&token=' + encodeURIComponent(sidecarToken) : '';
   let inFlight = 0;
   let refreshPending = false;
+  let lastStatusBody = null;
+  let lastStatusEtag = '';
+  let lastStatusHadError = false;
 
   function renderSparkBars(svgId, turnsDesc, field, minRefMax, clsFn) {
     const svg = document.getElementById(svgId);
@@ -3558,14 +3331,7 @@
         rects += `<rect class="${cls}" x="${x}" y="${y}" width="2.6" height="${h.toFixed(2)}" rx="1.1" />`;
       }
     }
-    svg.innerHTML = rects;
-  }
-
-  function fmtSec(sec) {
-    const s = Math.max(0, Math.floor(sec));
-    const m = Math.floor(s / 60);
-    const r = s % 60;
-    return String(m).padStart(2, '0') + ':' + String(r).padStart(2, '0');
+    setHtml(svg, rects);
   }
 
   function fmtDur(sec) {
@@ -3584,24 +3350,10 @@
     return `${h}h${String(m).padStart(2, '0')}m`;
   }
 
-  function resetEmptyState(st) {
-    const cTitleEl = document.getElementById('cTitle');
-    if (cTitleEl) cTitleEl.textContent = st ? st.title + (st.archived ? ' · 已归档' : '') : '暂无会话';
-    const mBadgeEl = document.getElementById('mBadge');
-    if (mBadgeEl) mBadgeEl.textContent = '无记录';
-    const updEl = document.getElementById('updBadge');
-    if (updEl) {
-      updEl.className = 'mono c-dim turn-dur-tag';
-      updEl.textContent = '--';
-    }
-    const ttlEl = document.getElementById('cacheTtl');
-    if (ttlEl) {
-      ttlEl.className = 'cache-ttl mono c-dim';
-      ttlEl.textContent = '⏸ 暂无记录';
-    }
+  function resetEmptyState() {
     document.getElementById('heroCtxPct').className = 'kpi-val mono c-dim';
     document.getElementById('heroCtxPct').textContent = '--%';
-    document.getElementById('heroCtxUsed').textContent = '-- / --';
+    setHtml(document.getElementById('heroCtxUsed'), '-- / --');
     document.getElementById('ringCtxCache').setAttribute('stroke-dasharray', '0 100');
     document.getElementById('ringCtxIn').setAttribute('stroke-dasharray', '0 100');
     document.getElementById('heroHitCum').className = 'kpi-val mono c-dim';
@@ -3620,11 +3372,7 @@
     document.getElementById('heroTtftLatest').className = 'c-dim';
     document.getElementById('heroTtftLatest').textContent = '--';
     renderSparkBars('sparkTtft', [], 'ttft', 15, ttftClass);
-    const thLatestEl = document.getElementById('thLatest');
-    if (thLatestEl) thLatestEl.textContent = '本轮';
-    const thCumEl = document.getElementById('thCum');
-    if (thCumEl) thCumEl.textContent = '累计';
-    ['ltPrompt', 'cumPrompt', 'costPrompt', 'ltCache', 'cumCache', 'costCache', 'ltIn', 'cumIn', 'costIn', 'ltOut', 'cumOut', 'costOut', 'ltThink', 'cumThink', 'costThink', 'ltResp', 'cumResp', 'costResp'].forEach(id => {
+    ['cumPrompt', 'costPrompt', 'cumOut', 'costOut'].forEach(id => {
       const el = document.getElementById(id);
       if (el) el.textContent = '--';
     });
@@ -3636,7 +3384,7 @@
     document.getElementById('modelSummary').textContent = '模型看板';
     const modelBadgeEl = document.getElementById('modelBadge');
     modelBadgeEl.className = 'mono c-dim';
-    modelBadgeEl.textContent = '--';
+    setHtml(modelBadgeEl, '--');
     document.getElementById('modelEmpty').style.display = 'block';
     const modelPanelEl = document.getElementById('modelPanel');
     modelPanelEl.style.display = 'none';
@@ -3648,7 +3396,7 @@
     document.getElementById('subSummary').textContent = '子代理';
     const subBadgeEl = document.getElementById('subBadge');
     subBadgeEl.className = 'mono c-dim';
-    subBadgeEl.textContent = '未派出';
+    setHtml(subBadgeEl, '未派出');
     document.getElementById('subEmpty').style.display = 'block';
     const subListEl = document.getElementById('subList');
     subListEl.style.display = 'none';
@@ -3670,8 +3418,17 @@
     inFlight++;
     const mySeq = ++reqSeq;
     try {
-      const data = await request('/api/status?v=' + UI_VERSION + (pinnedConvId ? '&id=' + encodeURIComponent(pinnedConvId) : '') + tokenParam);
+      const statusUrl = '/api/status?v=' + UI_VERSION + (pinnedConvId ? '&id=' + encodeURIComponent(pinnedConvId) : '') + tokenParam;
+      const reqOpts = lastStatusEtag ? { headers: { 'If-None-Match': lastStatusEtag } } : {};
+      const res = await request(statusUrl, reqOpts, 'status');
       if (mySeq !== reqSeq) return;
+      if (res.notModified || (lastStatusBody !== null && res.body === lastStatusBody)) {
+        if (res.etag) lastStatusEtag = res.etag;
+        if (statusErrorVisible && !lastStatusHadError) clearStatusError();
+        if (isQuotaDrawerOpen()) updateQuotaRefreshBtn();
+        return;
+      }
+      const data = JSON.parse(res.body);
       if (data.ui_version && data.ui_version !== UI_VERSION) {
         const key = 'uiReload:' + data.ui_version + ':' + pinnedConvId;
         let state;
@@ -3686,7 +3443,7 @@
           const version = html.match(/const UI_VERSION = (\d+)\s*;/);
           if (html.includes('AGY Cockpit') && version && Number(version[1]) === data.ui_version) {
             window.location.replace(target.toString());
-          } else { showStatusError(new Error('新界面版本尚未就绪')); }
+          } else { showStatusError(Object.assign(new Error('新界面版本尚未就绪'), { kind: 'message' })); }
         }
         return;
       }
@@ -3701,66 +3458,29 @@
       if (typeof data.quota_fetched_at === 'number') {
         latestQuotaFetchedAt = data.quota_fetched_at;
       }
-      renderQuotaFootBar(data.quota, st && st.model);
+      renderQuotaFootBar(data.quota, st && st.model, { skipDrawer: !isQuotaDrawerOpen() });
       if (st && st.error && st.empty) {
         if (cal) renderCalendar(latestCalendar);
-        showStatusError(new Error(st.error));
+        lastStatusBody = res.body;
+        lastStatusEtag = res.etag;
+        lastStatusHadError = true;
+        showStatusError(Object.assign(new Error(st.error), { kind: 'message' }));
         return;
       }
       if (!st || st.empty) {
-        resetEmptyState(st);
+        resetEmptyState();
         renderCalendar(latestCalendar);
+        lastStatusBody = res.body;
+        lastStatusEtag = res.etag;
+        lastStatusHadError = false;
+        clearStatusError();
         return;
       }
 
-      const m = st.model;
       const ctx = st.context;
       const cum = st.cumulative;
       const lt = st.latest_turn;
       const lc = st.latest_call;
-      const ls = st.live_status || {};
-
-      // Layer 1: Header + Cache TTL (optional when header card is hidden)
-      const cTitleEl = document.getElementById('cTitle');
-      if (cTitleEl) {
-        cTitleEl.textContent = st.title + (st.archived ? ' · 已归档' : '');
-      }
-      const mBadgeEl = document.getElementById('mBadge');
-      if (mBadgeEl) mBadgeEl.textContent = m.short || m.name;
-
-      const ttlEl = document.getElementById('cacheTtl');
-      if (ttlEl) {
-        ttlEl.title = '';
-        if (st.stale) {
-          ttlEl.className = 'cache-ttl mono c-orange';
-          ttlEl.textContent = '⚠️ 状态暂未刷新';
-        } else if (ls.has_pending_bg) {
-          ttlEl.className = 'cache-ttl mono c-yellow';
-          ttlEl.textContent = '⏳ 后台任务/定时等待中';
-        } else if (!ls.is_idle) {
-          ttlEl.className = 'cache-ttl mono c-cyan';
-          ttlEl.textContent = '⚡ 模型执行中...';
-        } else if (ctx.compacted) {
-          const ckHit = (lc && lc.prompt > 0) ? lc.pre_compact_hit_pct : null;
-          const ttlTail = ls.cache_rem_sec > 0 ? ` · 预计剩余${fmtSec(ls.cache_rem_sec)}` : ' · ❄️预计已过期';
-          if (ckHit != null && ckHit < 50) {
-            ttlEl.className = 'cache-ttl mono c-yellow';
-            ttlEl.textContent = `⚠️ 已压缩 (${fmtK(ctx.pre_compact)} → ≈${fmtK(ctx.used)} · 摘要命中${metric(ckHit, 0, '%')}${ttlTail})`;
-          } else {
-            ttlEl.className = ls.cache_rem_sec > 0 ? 'cache-ttl mono c-green' : 'cache-ttl mono c-dim';
-            ttlEl.textContent = `🧹 已压缩 (${fmtK(ctx.pre_compact)} → ≈${fmtK(ctx.used)} · 命中${metric(ckHit, 0, '%')}${ttlTail})`;
-          }
-        } else if (ls.cache_rem_sec > 60) {
-          ttlEl.className = 'cache-ttl mono c-green';
-          ttlEl.textContent = `🔥 缓存预计有效 ${fmtSec(ls.cache_rem_sec)}`;
-        } else if (ls.cache_rem_sec > 0) {
-          ttlEl.className = 'cache-ttl mono c-yellow';
-          ttlEl.textContent = `⏳ 缓存预计剩余 ${fmtSec(ls.cache_rem_sec)}`;
-        } else {
-          ttlEl.className = 'cache-ttl mono c-dim';
-          ttlEl.textContent = '❄️ 缓存预计已过期';
-        }
-      }
 
       // Layer 2: 2x2 Hero KPIs
       const kpiValClass = cls => (cls === 'c-green' ? 'c-text' : cls);
@@ -3768,12 +3488,14 @@
       const cValCls = kpiValClass(cCls);
       document.getElementById('heroCtxPct').className = 'kpi-val mono ' + cValCls;
       document.getElementById('heroCtxPct').textContent = (ctx.compacted ? '≈' : '') + ctx.pct.toFixed(1) + '%';
-      document.getElementById('heroCtxUsed').title = ctx.limit_default ? '模型上限为默认值' : '模型上限取自请求记录';
-      if (ctx.compacted) {
-        document.getElementById('heroCtxUsed').innerHTML = `<strong class="${cValCls}">≈${fmtK(ctx.used)}</strong> / ${fmtK(ctx.limit)} <span class="c-green">🧹</span>`;
-      } else {
-        document.getElementById('heroCtxUsed').innerHTML = `<strong class="${cValCls}">${fmtK(ctx.used)}</strong> / ${fmtK(ctx.limit)}`;
-      }
+      const heroCtxUsedEl = document.getElementById('heroCtxUsed');
+      heroCtxUsedEl.title = ctx.limit_default ? '模型上限为默认值' : '模型上限取自请求记录';
+      setHtml(
+        heroCtxUsedEl,
+        ctx.compacted
+          ? `<strong class="${cValCls}">≈${fmtK(ctx.used)}</strong> / ${fmtK(ctx.limit)} <span class="c-green">🧹</span>`
+          : `<strong class="${cValCls}">${fmtK(ctx.used)}</strong> / ${fmtK(ctx.limit)}`
+      );
 
       const cachePctOfLimit = ctx.compacted ? 0 : Math.min(100, (lc.cache * 100) / ctx.limit);
       const inPctOfLimit = ctx.compacted
@@ -3809,13 +3531,9 @@
       renderSparkBars('sparkTtft', st.turns, 'ttft', 15, ttftClass);
 
       // Layer 3: 2-Card Token Breakdown (Dual-Ring KPI Cards + Hover Popover)
-      const ltPromptEl = document.getElementById('ltPrompt');
-      if (ltPromptEl) ltPromptEl.textContent = fmtK(lt.prompt);
       document.getElementById('cumPrompt').textContent = fmtK(cum.prompt);
       document.getElementById('costPrompt').textContent = fmtUsd(cum.cost_prompt);
 
-      const ltOutEl = document.getElementById('ltOut');
-      if (ltOutEl) ltOutEl.textContent = fmtK(lt.out);
       document.getElementById('cumOut').textContent = fmtK(cum.out);
       document.getElementById('costOut').textContent = fmtUsd(cum.cost_out);
 
@@ -3849,7 +3567,7 @@
         if (!st.stale || st.models_board) {
           modelSummaryEl.textContent = '模型看板';
           modelBadgeEl.className = 'mono c-dim';
-          modelBadgeEl.textContent = '--';
+          setHtml(modelBadgeEl, '--');
           modelEmptyEl.style.display = 'block';
           modelPanelNode.style.display = 'none';
           latestModelItems = [];
@@ -3858,7 +3576,7 @@
       } else {
         modelSummaryEl.textContent = `模型看板 (${mItems.length})`;
         modelBadgeEl.className = 'mono c-muted';
-        modelBadgeEl.innerHTML = `API <strong class="c-text">${fmtUsd(mSum.cost)}</strong>`;
+        setHtml(modelBadgeEl, `API <strong class="c-text">${fmtUsd(mSum.cost)}</strong>`);
         modelEmptyEl.style.display = 'none';
         modelPanelNode.style.display = 'block';
         renderModelPanel(mItems);
@@ -3904,7 +3622,7 @@
         if (!st.stale || Array.isArray(st.subagents)) {
           subSummaryEl.textContent = '子代理';
           subBadgeEl.className = 'mono c-dim';
-          subBadgeEl.textContent = '未派出';
+          setHtml(subBadgeEl, '未派出');
           subEmptyEl.style.display = 'block';
           subListEl.style.display = 'none';
           latestSubItems = [];
@@ -3916,8 +3634,10 @@
         subBadgeEl.className = 'mono c-muted';
         const totSubTokens = Number(subSum.prompt || 0) + Number(subSum.out || 0);
         const subSpeedTip = Object.entries(subSum.speeds || {}).map(([k,v]) => (rateKind[k] || k) + " " + metric(v.tps, 1, " t/s")).join(" · ");
-        subBadgeEl.innerHTML =
-          `<strong class="c-text">${subSum.metrics_incomplete ? "≈" : ""}${fmtK(totSubTokens)}</strong> · <strong class="c-text">${fmtUsd(subSum.cost)}</strong>`;
+        setHtml(
+          subBadgeEl,
+          `<strong class="c-text">${subSum.metrics_incomplete ? "≈" : ""}${fmtK(totSubTokens)}</strong> · <strong class="c-text">${fmtUsd(subSum.cost)}</strong>`
+        );
         subBadgeEl.title = (subSum.metrics_incomplete ? "部分子代理运行中或无统计，当前为近似汇总" : "子代理合计用量与 API 费用") + (subSpeedTip ? " · " + subSpeedTip : "");
         subEmptyEl.style.display = 'none';
         subListEl.style.display = 'flex';
@@ -3937,7 +3657,15 @@
       }
       // Layer 6: Collapsible Calendar Usage Statistics
       renderCalendar(latestCalendar);
-      if (st.stale) showStatusError(Object.assign(new Error(st.error || "数据暂未更新"), { kind: 'stale' }));
+      lastStatusBody = res.body;
+      lastStatusEtag = res.etag;
+      if (st.stale) {
+        lastStatusHadError = true;
+        showStatusError(Object.assign(new Error(st.error || "数据暂未更新"), { kind: 'stale' }));
+      } else {
+        lastStatusHadError = false;
+        clearStatusError();
+      }
     } catch (e) {
       showStatusError(e);
     } finally {

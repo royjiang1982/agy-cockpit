@@ -69,6 +69,8 @@ def build_models_board(main_models: list[dict], sub_list: list[dict]) -> dict:
                 int(s.get("in") or 0),
                 int(s.get("cache") or 0),
                 s_out,
+                cache_write=int(s.get("cache_write") or 0),
+                calls=s_calls,
             )
         b = _add_usage(buckets, key, s, s_calls, s_prompt, s_out, s_cost)
         b["sub_count"] = b.get("sub_count", 0) + 1

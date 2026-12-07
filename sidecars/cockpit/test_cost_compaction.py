@@ -54,6 +54,15 @@ def uid(ts, clock="", digest=DIGEST):
 
 
 class CompactionTests(unittest.TestCase):
+    def test_non_agy_compaction_does_not_build_dedup_index(self):
+        originals = {"db:recent": entry(NOW, event(NOW, uid(NOW))),
+                     "pi:old": entry(OLD, event(OLD))}
+        with patch("cost_compaction.AgyCostDedup") as dedup:
+            out = folded(originals)
+        dedup.assert_not_called()
+        self.assertIs(out["db:recent"], originals["db:recent"])
+        self.assertIsInstance(out["pi:old"][1], CompactedRows)
+
     def test_age_cutoffs_calendar_windows_and_estimates(self):
         today = datetime.fromtimestamp(NOW).replace(hour=12, minute=0, second=0, microsecond=0)
         old = (today - timedelta(days=12)).timestamp()
@@ -96,6 +105,25 @@ class CompactionTests(unittest.TestCase):
         self.assertIs(out["db:parent"], originals["db:parent"])
         self.assertEqual(aggregate(out)[1]["5h"], 0)
         self.assertEqual(aggregate(out), aggregate(originals))
+
+    def test_droid_counter_reset_records_new_segment_once_but_ignores_transient_drop(self):
+        ledger = DroidLedger()
+        key = "droid:session"
+        old_stamp, new_stamp = NOW - 120, NOW - 60
+        model = "Opus 5.5"
+
+        def metrics(stamp, count):
+            return {"mtime": stamp, "cost_events": [(stamp, .1, "claude", "", count, 0, 0, 1, 0, model)],
+                    "_droid_usage": {"raw_inp": count, "cw": 0, "cache": 0, "out": 0,
+                                     "turns": [(stamp, model)], "event_ts": stamp, "model": model}}
+
+        previous = old_stamp, ledger.record(key, metrics(old_stamp, 100), None)
+        self.assertEqual(ledger.apply(key, metrics(old_stamp, 40), previous), (previous[1], False))
+        new = metrics(new_stamp, 50)
+        rows, changed = ledger.apply(key, new, previous)
+        self.assertTrue(changed)
+        self.assertEqual(rows, previous[1] + new["cost_events"])
+        self.assertEqual(ledger.apply(key, new, (new_stamp, rows)), (rows, False))
 
     def test_future_undated_fork_after_parent_fold_and_reload(self):
         parent = entry(OLD, event(OLD, uid(OLD, "080a::")), event(OLD, uid(OLD, "080a::")),
@@ -292,7 +320,7 @@ class CompactionScanTests(ScanFixture):
         self.files.update({k: entry(NOW - 1) for k in [keep, *drop]})
         self.files[history] = entry(historical, event(historical))
         expired = "droid:" + str(self.factory / "expired.settings.json")
-        self.files[expired] = entry(NOW - 371 * DAY, event(NOW - 371 * DAY))
+        self.files[expired] = entry(NOW - 401 * DAY, event(NOW - 401 * DAY))
         before = aggregate({history: self.files[history]})
         empty = {"cost_events": [], "_droid_usage": {"raw_inp": 0, "cw": 0, "cache": 0, "out": 0, "turns": []}}
         with patch.object(server, "analyze_droid_session", return_value=empty) as scan:

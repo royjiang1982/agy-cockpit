@@ -79,7 +79,8 @@ def codex_rpc_windows(payload, observed_at):
 
 def codex_rollout_windows(limits, observed_at):
     out = {}
-    _add_windows(out, limits, _limit_id(limits), observed_at, camel=False)
+    # Unlike the RPC alias, anonymous rollout limits describe the default ledger.
+    _add_windows(out, limits, _limit_id(limits, DEFAULT_CODEX_LIMIT), observed_at, camel=False)
     return out
 
 

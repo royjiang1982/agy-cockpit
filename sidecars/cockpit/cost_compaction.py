@@ -70,7 +70,7 @@ def source_exists(key, bases=()):
 def _daily_fold(events, key, dedup, now):
     buckets = {}
     for ts, cost, family, uid, inp, cache, out, turns, cw, model in events:
-        if not valid_event_time(ts, now) or dedup.skip(key, uid, ts):
+        if not valid_event_time(ts, now) or (dedup is not None and dedup.skip(key, uid, ts)):
             continue
         day = datetime.fromtimestamp(ts).date().toordinal()
         cell = buckets.setdefault((day, family, model), [ts, 0, 0, 0, 0, 0, 0])
@@ -125,7 +125,8 @@ def plan_compaction(files, pending, quota, now, normalize, exists=source_exists,
     if not eligible:
         return changes
 
-    dedup = AgyCostDedup(list(rows_by_key.items()), now)
+    dedup = AgyCostDedup(rows_by_key.items(), now) if any(key.startswith(AGY_SOURCE_PREFIXES)
+                                                        for key in eligible) else None
     folded = {}
     missing_evidence = set()
     for key in eligible:

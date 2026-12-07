@@ -164,6 +164,36 @@ class FullQuotaWindowTests(unittest.TestCase):
             with self.subTest(previous=previous, incoming=incoming):
                 self.assertEqual(merge_quota_cache(previous, incoming)[bid], previous[bid])
 
+    def test_anonymous_codex_rollout_prices_default_window_only(self):
+        bid = "codex-5h"
+        usage = {"primary": {"used_percent": 20, "window_minutes": 300,
+                             "resets_at": NOW + HOURS_5 - 3600}}
+        for limit_id in ({}, {"limit_id": "codex"}, {"limit_id": "separate"}):
+            with self.subTest(limit_id=limit_id):
+                quota = codex_rollout_windows({**usage, **limit_id}, OBSERVED)
+                costs = WindowCosts(quota, NOW)
+                costs.add("codex", "", NOW - 4000, 5, "outside")
+                costs.add("codex", "", NOW - 1200, 2, "before-sample")
+                costs.add("codex", "", NOW - 30, 3, "after-sample")
+                if limit_id.get("limit_id") == "separate":
+                    self.assertFalse(set(quota) & costs.totals.keys())
+                else:
+                    self.assertIn(bid, quota)
+                    self.assertEqual(costs.totals[bid], 5)
+                    self.assertEqual(costs.eligible_estimates()[bid][1], 2)
+
+    def test_droid_delta_excludes_cost_before_known_lower_bound(self):
+        bid = "droid-weekly"
+        costs = WindowCosts({bid: {
+            "rem_frac": .70, "base_rem_frac": .90, "base_ts": NOW - 3600,
+            "win_start_ts": NOW - 1800, "observed_at": OBSERVED,
+            "reset_floor_ts": NOW + 86400, "reset_ts": NOW + 2 * 86400,
+        }}, NOW)
+        for stamp, amount in ((NOW - 2400, 10), (NOW - 1200, 2), (NOW - 300, 5)):
+            costs.add("droid", "", stamp, amount, "")
+        self.assertEqual(costs.totals[bid], 7)
+        self.assertEqual(costs.eligible_estimates()[bid][1], 2)
+
     def test_ttl_stale_active_window_keeps_estimate_while_reset_passed_clears(self):
         bid = "3p-weekly"
         stale_observed = NOW - 3600

@@ -3,12 +3,18 @@ from datetime import datetime
 import json
 import os
 from pathlib import Path
+import sys
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
+COCKPIT = str(Path(__file__).resolve().parent)
+if COCKPIT not in sys.path:
+    sys.path.insert(0, COCKPIT)
+
 import analyzer
 import metric_agy
+from pricing import canonical_model_label
 from cost_runtime import CostRows, CostRuntime
 from models_board import build_models_board
 from cockpit_io import BoundedCache, get_db_mtime
@@ -51,7 +57,7 @@ class SwarmSubagentsTests(unittest.TestCase):
             (metric_agy, {"SUBAGENT_APP_DIRS": self.app_dirs}),
             (subagent_discovery, {"APP_DIRS": self.app_dirs, "_SUBAGENT_STUBS_CACHE": BoundedCache(16),
                                   "_COMPLETED_STEP_STUBS": BoundedCache(16),
-                                  "_STEP_DEPENDENCIES": BoundedCache(16)}),
+                                  "_STEP_DEPENDENCIES": subagent_discovery._StepDependencies(16)}),
             (analyzer, {"_ANALYSIS_CACHE": BoundedCache(16),
                         "_BUILTIN_SUBAGENT_MODEL_ENUM": {}}),
             (swarm, {"_SCAN_CACHE": None}),
@@ -126,6 +132,15 @@ class SwarmSubagentsTests(unittest.TestCase):
         self.assertEqual({it["id"]: it["label"] for it in items},
                          {WORKER: "Route review (alice)", OTHER: "Verify Bob's routes"})
 
+    def test_alias_can_carry_kill_and_task_title(self):
+        self.write_members(alice={"role": "reviewer", "conversation_id": WORKER},
+                           alias={"conversation_id": WORKER, "killed": True})
+        self.append("boss", "@alias\n## Title\nRoute review", NOW + 1)
+        stub, = swarm.discover_swarm_stubs(PARENT, self.app_dirs)
+        self.assertEqual(stub["swarm_role"], "reviewer")
+        _, (child,) = subagents.collect_subagents(PARENT)
+        self.assertEqual((child["label"], child["status"]), ("Route review (alias)", "killed"))
+
     def test_board_and_roster_changes_invalidate_stub_cache(self):
         self.create_db(PARENT)
         self.write_members(alice={"conversation_id": WORKER})
@@ -162,7 +177,9 @@ class SwarmSubagentsTests(unittest.TestCase):
             self.assertEqual(swarm.list_swarm_worker_ids(self.app_dirs), {OTHER})
 
     def test_existing_builtin_stub_retains_identity_and_swarm_metadata(self):
-        self.create_db(PARENT, rows=[(1, 132, 3, _meta_ts(NOW), INVOKE)])
+        send = _field_bytes(1, b"send_message") + _field_bytes(2, json.dumps({"Recipient": WORKER}).encode())
+        self.create_db(PARENT, rows=[(1, 132, 3, _meta_ts(NOW), INVOKE),
+                                    (2, 132, 3, _meta_ts(NOW + 3), send)])
         self.write_invoke_output(1)
         self.write_members(alice={"conversation_id": WORKER, "role": "reviewer", "killed": True})
         self.append("boss", "@alice please review", NOW + 1)
@@ -170,13 +187,27 @@ class SwarmSubagentsTests(unittest.TestCase):
         self.assertEqual((existing["id"], existing["agent"], existing["label"]), (WORKER, "builtin", "original"))
         self.assertTrue(existing["is_swarm"])
         self.assertTrue(existing["killed"])
-        self.assertEqual((existing["swarm_role"], existing["prompt_ts"]), ("reviewer", NOW + 1))
+        self.assertEqual((existing["swarm_role"], existing["prompt_ts"]), ("reviewer", NOW + 3))
         summary, items = subagents.collect_subagents(PARENT)
         self.assertEqual([item["status"] for item in items], ["killed"])
         self.assertEqual(summary["running_count"], 0)
         self.append("boss", "@alice\n## Title\nRoute review", NOW + 2)
         existing, = subagent_discovery.discover_subagent_stubs(PARENT)
         self.assertEqual((existing["agent"], existing["label"]), ("builtin", "Route review (alice)"))
+        self.assertEqual(existing["prompt_ts"], NOW + 3)
+        self.append("boss", "@alice follow-up", NOW + 4)
+        self.assertEqual(subagent_discovery.discover_subagent_stubs(PARENT)[0]["prompt_ts"], NOW + 4)
+
+    def test_empty_builtin_db_preserves_parent_status(self):
+        child = self.create_db(WORKER)
+        for expected, markers in (
+            ("running", {"step_status": 2}), ("done", {"step_status": 3}),
+            ("error", {"step_status": 4}), ("error", {"step_status": 2, "has_err_marker": True}),
+            ("done", {"step_status": 2, "has_done_marker": True}), ("killed", {"step_status": 2, "killed": True}),
+        ):
+            with self.subTest(markers=markers):
+                stub = dict(agent="builtin", **markers)
+                self.assertEqual(swarm.native_stub_status(stub, child, subagents._resolve_subagent_status), expected)
 
     def test_roster_only_member_expires_and_board_mtime_reactivates_it(self):
         self.create_db(PARENT)
@@ -254,6 +285,18 @@ class SwarmSubagentsTests(unittest.TestCase):
                     self.assertAlmostEqual(board["summary"]["cost"], main_row["cost"] + child_item["cost"])
                     duplicate = dict(child_item, id="another-stub", conversation_id=WORKER)
                     self.assertEqual(build_models_board(result["main_models"], [child_item, duplicate]), board)
+
+    def test_fork_overlap_combines_multiple_effort_tiers_in_one_model_row(self):
+        events = [(NOW, cost, "gemini", f"{idx}#{digest}", 10, 5, 3, 0, 0, model)
+                  for idx, (cost, digest, model) in enumerate(
+                      ((0.25, "one", "Carbon Low"), (0.5, "two", "Carbon High")))]
+        totals = dict(model="Carbon", calls=3, prompt=49, cost=1.0, out=10, **{"in": 34, "cache": 15})
+        item = dict(totals, per_model=[dict(totals)])
+        swarm.finish_swarm_item(item, {"agent": "swarm"}, {PARENT: (None, {"cost_events": events})},
+                                PARENT, {"cost_events": events}, canonical_model_label)
+        fields = dict(calls=1, prompt=19, cost=0.25, out=4, **{"in": 14, "cache": 5})
+        self.assertEqual({key: item[key] for key in fields}, fields)
+        self.assertEqual({key: item["per_model"][0][key] for key in fields}, fields)
 
     def calendar(self):
         files = [(key, events) for key, (_, events) in server._COST_FILE_EVENTS.items()]
