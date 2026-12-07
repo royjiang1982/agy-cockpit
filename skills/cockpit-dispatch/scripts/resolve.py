@@ -11,6 +11,32 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "sidecars" / "cockp
 import dispatch_policy
 
 
+_CLI_TEMPLATES = {
+    # Model flag, optional effort flag, and session resume flag or subcommand.
+    "agy": ("--model", None, "--conversation"),
+    "codex": ("-m", "--effort", "resume"),
+    "droid": ("-m", "-r", "-s"),
+    "grok": ("-m", "--effort", "-r"),
+    "pi": ("-m", "--thinking", "--session"),
+}
+
+
+def _attach_cli_templates(obj):
+    if isinstance(obj, list):
+        return [_attach_cli_templates(item) for item in obj]
+    if not isinstance(obj, dict):
+        return obj
+    result = {key: _attach_cli_templates(value) for key, value in obj.items()}
+    engine = obj.get("engine")
+    if obj.get("channel") == "cli" and engine in _CLI_TEMPLATES:
+        model_flag, effort_flag, resume_flag = _CLI_TEMPLATES[engine]
+        cli_args = [f"sa-{engine}", model_flag, obj["model"]]
+        if effort_flag and (effort := obj.get("effort")):
+            cli_args.extend([effort_flag, effort])
+        result.update(cli_args=cli_args, resume_flag=resume_flag)
+    return result
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     action = parser.add_mutually_exclusive_group(required=True)
@@ -43,7 +69,7 @@ def main(argv=None):
     else:
         result = dispatch_policy.resolve_role(args.role, policy_path=args.policy_path, state_path=args.state_path,
                                               count=args.count, read_only=args.read_only, blind=not args.no_blind)
-    print(json.dumps(result, ensure_ascii=False, allow_nan=False, separators=(",", ":")))
+    print(json.dumps(_attach_cli_templates(result), ensure_ascii=False, allow_nan=False, separators=(",", ":")))
     return 0
 
 

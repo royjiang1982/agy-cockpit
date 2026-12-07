@@ -1,6 +1,6 @@
 """Model discovery, fallback keys, and the standalone dispatch resolver."""
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import redirect_stderr
+from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 import json
 import os
@@ -14,6 +14,7 @@ from unittest.mock import Mock, patch
 import dispatch_models as dm
 import dispatch_policy as dp
 import rpc_quota
+from agent_runtime import cli_wrappers
 from test_dispatch_policy import DispatchFixture
 
 
@@ -55,6 +56,63 @@ class DispatchModelsTests(DispatchFixture):
                 else:
                     self.assertEqual(body["type"], "self")
                     self.assertIs(body["read_only"], True)
+
+    def test_cli_templates_in_roles_fallbacks_and_panel_match_wrappers(self):
+        templates = {
+            "agy": ("--model", None, "--conversation"),
+            "codex": ("-m", "--effort", "resume"),
+            "droid": ("-m", "-r", "-s"),
+            "grok": ("-m", "--effort", "-r"),
+            "pi": ("-m", "--thinking", "--session"),
+        }
+        model = "fixture-model"
+        targets = [dp._target(engine, model, effort) for engine in templates for effort in ("", "low")]
+        policy = dp.default_policy()
+        policy["roles"]["scout"]["primary"] = targets[0]
+        policy["roles"]["panel"]["seats"] = targets
+        fallback = dp._target("grok", "fallback-model", "medium")
+        policy["fallbacks"] = {f"agy:{model}": [fallback]}
+        self.policy_path.write_text(json.dumps(policy))
+        with patch.object(sys, "path", sys.path.copy()):
+            main = runpy.run_path(str(RESOLVER))["main"]
+
+        def resolve(*action):
+            stdout = StringIO()
+            with (
+                patch.object(dp, "probe_capabilities", return_value={"available_engines": list(templates)}),
+                redirect_stdout(stdout),
+            ):
+                main(["--policy-path", str(self.policy_path), "--state-path", str(self.state_path), *action])
+            return json.loads(stdout.getvalue())
+
+        routes = resolve("--all")
+        scout = resolve("--role", "scout")
+        self.assertEqual(scout, routes["scout"])
+        panel = routes["panel"]
+        self.assertEqual(panel["channel"], "cli")
+        for field in ("cli_args", "resume_flag"):
+            self.assertNotIn(field, panel)  # The panel itself is not an engine route.
+            self.assertNotIn(field, scout["fallbacks"][-1])  # Built-in fallback.
+        expected_targets = [targets[0], fallback, *targets]
+        actual_routes = [scout, scout["fallbacks"][0], *panel["seats"]]
+        self.assertEqual(len(expected_targets), len(actual_routes))
+        for target, route in zip(expected_targets, actual_routes):
+            engine, model, effort = (target[key] for key in ("engine", "model", "effort"))
+            with self.subTest(engine=engine, model=model, effort=effort):
+                model_flag, effort_flag, resume_flag = templates[engine]
+                expected_args = [f"sa-{engine}", model_flag, model]
+                if effort_flag and effort:
+                    expected_args.extend([effort_flag, effort])
+                self.assertEqual(route["cli_args"], expected_args)
+                self.assertEqual(route["resume_flag"], resume_flag)
+                argv = [*route["cli_args"][1:], route["resume_flag"], "session-id", "task"]
+                with patch.object(cli_wrappers, "run_subagent_client") as client:
+                    cli_wrappers.run_cli(engine, "test", argv)
+                client.assert_called_once()
+                request = client.call_args.kwargs
+                self.assertEqual((request["model"], request["session_id"], request["prompt"]), (model, "session-id", "task"))
+                if effort_flag and effort:
+                    self.assertEqual(request["effort"], effort)
 
     def test_cli_read_only_and_blind_flags(self):
         p = dict(dp.default_policy(), allow_swarm=True)
