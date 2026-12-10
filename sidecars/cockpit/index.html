@@ -510,7 +510,7 @@
   }
   .cal-chart--month .cal-bar-fill {
     width: 78%;
-    min-width: 5px;
+    min-width: 3px;
   }
   .cal-bar-col:hover .cal-bar-fill {
     background: color-mix(in srgb, var(--cyan) 46%, var(--pill-bg));
@@ -2060,7 +2060,7 @@
 
   const CAL_MODES = ['day', 'week', 'month'];
   const CAL_TAB_IDS = { day: 'calTabDay', week: 'calTabWeek', month: 'calTabMonth' };
-  const CAL_PERIOD_FALLBACK = { day: '近15天', week: '近15周', month: '近1年' };
+  const CAL_PERIOD_FALLBACK = { day: '近30天', week: '近26周', month: '近1年' };
   const calBox = document.getElementById('calBox');
   let calMode = safeGetStorage('sessionStorage', 'agy_cal_mode') || 'day';
   if (!CAL_MODES.includes(calMode)) calMode = 'day';
@@ -2089,10 +2089,17 @@
   function formatCalAxisLabel(mode, b, idx, count) {
     const sub = String(b && b.sub_label || '');
     const lbl = String(b && b.label || '');
-    const dense = Number(count || 0) > 7;
+    const n = Number(count || 0);
+    const dense = n > 7;
+    const sparseTick = idx === 0 || (idx < n - 2 && idx % 5 === 0);
     if (mode === 'day') {
       if (dense) {
         if (sub === '今日') return sub;
+        if (n > 15) {
+          if (!sparseTick) return '';
+          const m = calItemKey(b).match(/^\d{4}-(\d{1,2})-(\d{1,2})$/);
+          return m ? `${parseInt(m[1], 10)}/${parseInt(m[2], 10)}` : (lbl || calItemKey(b));
+        }
         const m = calItemKey(b).match(/^\d{4}-\d{2}-(\d{1,2})$/);
         return m ? String(parseInt(m[1], 10)) : (lbl || calItemKey(b));
       }
@@ -2102,7 +2109,7 @@
     if (mode === 'week') {
       if (dense) {
         if (sub === '本周') return sub;
-        if (idx % 3 !== 0) return '';
+        if (n > 15 ? !sparseTick : idx % 3 !== 0) return '';
         const head = (lbl.split(/[–~-]/)[0] || '').trim();
         const m = head.match(/^(\d{1,2})\/(\d{1,2})$/);
         return m ? `${parseInt(m[1], 10)}/${parseInt(m[2], 10)}` : (head || lbl || calItemKey(b));
@@ -2251,7 +2258,7 @@
       return;
     }
 
-    const periodLabel = bucketData.period_label || CAL_PERIOD_FALLBACK[calMode] || '近15天';
+    const periodLabel = bucketData.period_label || CAL_PERIOD_FALLBACK[calMode] || '近30天';
     const sum = bucketData.summary || {};
     if (sumTitleEl) {
       sumTitleEl.textContent = `日历 (${periodLabel})`;

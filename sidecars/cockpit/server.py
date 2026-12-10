@@ -475,14 +475,14 @@ def _build_calendar(daily: dict[date, dict], now: float) -> dict:
     today = datetime.fromtimestamp(now).date()
     weekdays = ("周一", "周二", "周三", "周四", "周五", "周六", "周日")
     days = []
-    for offset in range(15):
+    for offset in range(30):
         day = today - timedelta(days=offset)
         days.append({"key": day.isoformat(), "label": day.strftime("%m-%d"),
                      "sub_label": "今日" if offset == 0 else "昨日" if offset == 1 else weekdays[day.weekday()],
                      **calendar_item([daily.get(day, {})])})
     this_monday = today - timedelta(days=today.weekday())
     weeks = []
-    for offset in range(15):
+    for offset in range(26):
         monday = this_monday - timedelta(days=7 * offset)
         sunday = monday + timedelta(days=6)
         b_end = min(sunday, today)
@@ -499,7 +499,7 @@ def _build_calendar(daily: dict[date, dict], now: float) -> dict:
                        **calendar_item(row for day, row in daily.items()
                                        if day.year == year and day.month == month and day <= today)})
     return {name: {"period_label": label, "summary": _calendar_summary(items), "items": items}
-            for name, label, items in (("day", "近15天", days), ("week", "近15周", weeks), ("month", "近1年", months))}
+            for name, label, items in (("day", "近30天", days), ("week", "近26周", weeks), ("month", "近1年", months))}
 
 
 def _get_live_calendar(now: float | None = None) -> dict:
