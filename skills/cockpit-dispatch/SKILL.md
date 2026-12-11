@@ -7,7 +7,7 @@ description: >-
 # Cockpit 派发协议
 
 ## 路由与盲审纪律
-- 每次新批次或换参数查 `~/.gemini/config/plugins/agy-cockpit/skills/cockpit-dispatch/scripts/resolve.py --role <role>`（同批同参数共用一次）。禁拿 `--all` 返回的默认可写 `expert` 替代 `--role expert --read-only`。
+- 每次新派发前必须现查 `~/.gemini/config/plugins/agy-cockpit/skills/cockpit-dispatch/scripts/resolve.py --role <role>`（仅同一回复内同角色同参数并发可共用当次结果）。禁跨轮复用历史路由，禁用 `--all` 缓存代替单角色现查（只读 `expert` 须带 `--read-only`）。
 - `panel` 默认独立盲审：独立席可并发；若多席落 Swarm 须按 `order` 串行 `add → 收结论 → kill`，确认回收再开下一席，禁共享板互看；仅用户明确要求同板讨论时加 `--no-blind`。主代理不充任盲审席位。
 - 仅预检不可用才按 `fallbacks` 顺序降级；启动后断线先核 `git status`，优先续接原会话，禁把已写任务当新单重发。
 
