@@ -105,12 +105,13 @@ class DispatchModelsTests(DispatchFixture):
                     expected_args.extend([effort_flag, effort])
                 self.assertEqual(route["cli_args"], expected_args)
                 self.assertEqual(route["resume_flag"], resume_flag)
-                argv = [*route["cli_args"][1:], route["resume_flag"], "session-id", "task"]
+                argv = [*route["cli_args"][1:], route["resume_flag"], "session-id", "--prompt=--literal\ntask"]
                 with patch.object(cli_wrappers, "run_subagent_client") as client:
                     cli_wrappers.run_cli(engine, "test", argv)
                 client.assert_called_once()
                 request = client.call_args.kwargs
-                self.assertEqual((request["model"], request["session_id"], request["prompt"]), (model, "session-id", "task"))
+                self.assertEqual((request["model"], request["session_id"], request["prompt"]),
+                                 (model, "session-id", "--literal\ntask"))
                 if effort_flag and effort:
                     self.assertEqual(request["effort"], effort)
 
@@ -150,9 +151,26 @@ class DispatchModelsTests(DispatchFixture):
             (("--role", "scout", "--count", "1"), "--count can only be used with --role panel"),
             (("--role", "panel", "--count", "0"), "--count must be an integer from 1 to 12"),
             (("--role", "panel", "--count", "13"), "--count must be an integer from 1 to 12"),
+            (("--all", "--expert", "reviewer"), "--expert and --seat can only be used with --role panel"),
+            (("--role", "scout", "--seat", "1"), "can only be used with --role panel"),
+            (("--role", "panel", "--seat", "1", "--expert", "reviewer"), "not allowed with argument --seat"),
+            (("--role", "panel", "--seat", "0"), "panel seat must be a positive integer"),
+            (("--role", "panel", "--expert", "unknown"), "panel expert 'unknown' not found"),
         ):
             with self.subTest(args=args):
                 self.assert_cli_usage_error(args, message)
+
+    def test_cli_panel_selectors_return_a_single_route(self):
+        policy = dp.default_policy()
+        policy["roles"]["panel"]["seats"][1]["expert"] = "架构"
+        self.policy_path.write_text(json.dumps(policy))
+        for selector in (("--expert", "架构"), ("--seat", "2")):
+            with self.subTest(selector=selector):
+                child = self.resolve_cli("--role", "panel", *selector)
+                self.assertEqual(child.returncode, 0, child.stderr)
+                route = json.loads(child.stdout)
+                self.assertEqual((route["order"], route["expert"], route["channel"]), (2, "架构", "invoke_subagent"))
+                self.assertNotIn("seats", route)
 
     def test_fallback_lookup_keys_keep_exact_and_concrete_ids_ahead_of_family(self):
         for engine, model, resolved, effort, ids in (

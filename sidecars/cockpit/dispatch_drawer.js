@@ -7,7 +7,7 @@
 
   const {
     SKIP_WHY, ROLES, DEFAULT_SEAT_POOL, el, dot, engKeyOf, findSpec,
-    fmtTarget, renderTargetEditor,
+    cleanExpert, fmtTarget, renderTargetEditor,
   } = C;
 
   const endpoint = '/api/dispatch-policy';
@@ -15,7 +15,7 @@
   const withToken = url => (!sidecarToken ? url : `${url}${url.includes('?') ? '&' : '?'}token=${encodeURIComponent(sidecarToken)}`);
   let csrf = document.querySelector('meta[name="cockpit-csrf"]')?.content || '';
 
-  let saved = null, draft = null, loading = false, saving = false, pendingSave = false, conflicted = false, msgTimer = null;
+  let saved = null, draft = null, loading = false, saving = false, pendingSave = false, conflicted = false, msgTimer = null, expertDirty = false;
   let view = { type: 'home' };
 
   const drawer = el('dialog', { id: 'dispatchDrawer', 'aria-labelledby': 'dsTitle' });
@@ -34,6 +34,12 @@
     bodyEl);
   document.body.append(drawer);
 
+  const withExpert = (seat, v) => {
+    const exp = cleanExpert(v);
+    if (exp) seat.expert = exp;
+    else delete seat.expert;
+    return seat;
+  };
   const avail = () => saved?.capabilities?.available_engines || [];
   const seatEntries = p => (p.roles.panel.seats || [])
     .map((seat, rawIndex) => ({ seat, rawIndex }))
@@ -67,6 +73,7 @@
   }
 
   function go(nextView) {
+    expertDirty = false;
     view = nextView;
     bodyEl.scrollTop = 0;
     render();
@@ -140,10 +147,13 @@
     if (seats.length) {
       const listCard = el('div', { className: 'ds-card' });
       entries.forEach(({ seat, rawIndex }, idx) => {
-        const f = fmtTarget(seat);
+        const f = fmtTarget(seat), exp = cleanExpert(seat.expert);
+        const sum = exp
+          ? el('span', { className: 'ds-seat-sum' }, el('span', { className: 'ds-seat-exp' }, exp), el('span', { className: 'ds-val-txt' }, `· ${f.text}`))
+          : el('span', { className: 'ds-val-txt' }, f.text);
         const main = el('button', { type: 'button', className: 'ds-seat-main' },
           el('span', { className: 'ds-eng-col' }, dot(f.brand), el('span', { className: 'ds-val-eng' }, f.eng)),
-          el('span', { className: 'ds-val-txt' }, f.text));
+          sum);
         main.addEventListener('click', () => go({ type: 'seat', index: idx }));
         const move = dir => {
           const target = entries[idx + dir];
@@ -184,22 +194,43 @@
     if (!isNew && !entries[index]) { view = { type: 'panel' }; return renderPanelList(p); }
     const rawIndex = isNew ? -1 : entries[index].rawIndex;
     const target = isNew ? draftSeat : entries[index].seat;
-    const kids = [renderTargetEditor(p, target, {
-      availableEngines: avail(),
-      onChange: next => {
-        if (isNew) { view = { type: 'new-seat', seat: { ...next, enabled: true } }; render(); return; }
-        const copy = (p.roles.panel.seats || []).map(s => ({ ...s }));
-        copy[rawIndex] = { ...next, enabled: true };
-        p.roles.panel.seats = copy;
-        if (next.channel === 'swarm') p.allow_swarm = true;
-        commit();
-      },
-      onOptCommit: () => commit(false),
-    })];
+    const expertInput = el('input', {
+      type: 'text', className: 'ds-input', maxlength: '40',
+      placeholder: '可选，留空按席位序号', 'aria-label': '专家名称',
+      value: cleanExpert(target.expert),
+    });
+    const syncExpert = (commitChange = false) => {
+      const prev = cleanExpert(target.expert), next = cleanExpert(expertInput.value);
+      withExpert(target, next);
+      if (commitChange) expertInput.value = next;
+      if (!isNew && next !== prev) expertDirty = true;
+      if (commitChange && !isNew && expertDirty) { expertDirty = false; commit(false); }
+    };
+    expertInput.addEventListener('input', () => syncExpert(false));
+    expertInput.addEventListener('change', () => syncExpert(true));
+    expertInput.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); syncExpert(true); } });
+    const kids = [
+      el('div', { className: 'ds-card' },
+        el('div', { className: 'ds-block' }, el('div', { className: 'ds-block-lbl' }, '专家名称'), expertInput)),
+      renderTargetEditor(p, target, {
+        availableEngines: avail(),
+        onChange: next => {
+          expertDirty = false;
+          const exp = expertInput.value;
+          if (isNew) { view = { type: 'new-seat', seat: withExpert({ ...next, enabled: true }, exp) }; render(); return; }
+          const copy = (p.roles.panel.seats || []).map(s => ({ ...s }));
+          copy[rawIndex] = withExpert({ ...next, enabled: true }, exp);
+          p.roles.panel.seats = copy;
+          if (next.channel === 'swarm') p.allow_swarm = true;
+          commit();
+        },
+        onOptCommit: () => { expertDirty = false; commit(false); },
+      }),
+    ];
     if (isNew) {
       const saveBtn = el('button', { type: 'button', className: 'ds-primary-btn' }, '保存');
       saveBtn.addEventListener('click', () => {
-        p.roles.panel.seats = [...(p.roles.panel.seats || []).map(s => ({ ...s })), { ...draftSeat, enabled: true }];
+        p.roles.panel.seats = [...(p.roles.panel.seats || []).map(s => ({ ...s })), withExpert({ ...draftSeat, enabled: true }, expertInput.value)];
         if (draftSeat.channel === 'swarm') p.allow_swarm = true;
         go({ type: 'panel' }); commit(false);
       });
@@ -262,7 +293,7 @@
     loading = true; sync(); setMsg('读取中…');
     try {
       saved = await api(endpoint + '?resolve=1', { cache: 'no-store' });
-      draft = structuredClone(saved.policy); conflicted = false; pendingSave = false; reloadBtn.hidden = true;
+      draft = structuredClone(saved.policy); conflicted = false; pendingSave = false; expertDirty = false; reloadBtn.hidden = true;
       render(); setMsg('');
     } catch (e) {
       reloadBtn.textContent = '重试'; reloadBtn.hidden = false; setMsg(e.message, 'err');
@@ -321,7 +352,8 @@
   }
 
   const stepBackOrClose = () => {
-    if (view.type === 'seat' || view.type === 'new-seat') go({ type: 'panel' });
+    if (view.type === 'seat' && expertDirty) { expertDirty = false; go({ type: 'panel' }); commit(false); }
+    else if (view.type === 'seat' || view.type === 'new-seat') go({ type: 'panel' });
     else if (view.type !== 'home') go({ type: 'home' });
     else drawer.close();
   };

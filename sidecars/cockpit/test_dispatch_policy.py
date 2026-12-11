@@ -38,6 +38,57 @@ class DispatchFixture(unittest.TestCase):
 
 
 class DispatchPolicyTests(DispatchFixture):
+    def test_panel_expert_names_are_optional_normalized_and_panel_only(self):
+        p = dp.default_policy()
+        named, blank, unnamed = p["roles"]["panel"]["seats"]
+        named["expert"], blank["expert"] = "  架构评审  ", " \t "
+        self.assertEqual([s.get("expert") for s in dp.save_policy(p, expected_revision=1)["roles"]["panel"]["seats"]],
+                         ["架构评审", None, None])
+        self.assertEqual(named["expert"], "  架构评审  ")
+        for bad in (None, 3, "x" * 41, "bad\x7fname", "bad\u2028name", "bad\n"):
+            blank["expert"] = bad
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "panel expert"):
+                dp.validate_policy(p)
+        blank["expert"] = " 架构评审"
+        with self.assertRaisesRegex(ValueError, "duplicate panel expert"):
+            dp.validate_policy(p)
+        blank["expert"], unnamed["expert"] = "A" * 40, "a" * 40
+        dp.validate_policy(p)  # Exact, case-sensitive names.
+        for target in (p["roles"]["scout"]["primary"], dp._target("pi", "test")):
+            with self.subTest(target=target):
+                p["fallbacks"]["codex:test"] = [target]
+                target["expert"] = ""
+                with self.assertRaisesRegex(ValueError, "policy fields"):
+                    dp.validate_policy(p)
+                del target["expert"]
+
+    def test_named_seat_selection_and_fallbacks_preserve_original_order(self):
+        p = dp.default_policy()
+        p["roles"]["panel"]["seats"] = [
+            dp._target("agy", "pro", channel="invoke_subagent", enabled=False, expert="停用"),
+            dp._target("pi", "test-pi", expert="架构"),
+            dp._target("codex", "test-codex", expert="测试"),
+        ]
+        p["fallbacks"]["pi:test-pi"] = [dp._target("agy", "pro", channel="invoke_subagent")]
+        caps = {"available_engines": []}
+        panel = dp.resolve_role("panel", p, caps)
+        self.assertEqual([(s["order"], s["expert"], s["reason"]) for s in panel["seats"]],
+                         [(2, "架构", "fallback"), (3, "测试", "builtin_fallback")])
+        self.assertEqual(panel["seats"][0], dp.resolve_role("panel", p, caps, expert=" 架构 "))
+        self.assertEqual(panel["seats"][1], dp.resolve_role("panel", p, caps, seat=3))
+        self.assertEqual(panel["seats"][1]["skipped"][0]["expert"], "测试")
+        counted = dp.resolve_role("panel", p, caps, count=2)
+        self.assertEqual(counted["skipped_seats"][0]["expert"], "测试")
+        self.assertEqual(counted["seats"][1]["order"], 4)
+        for selector, message in (
+            (dict(expert="停用"), "disabled"), (dict(seat=1), "disabled"),
+            (dict(expert="未知"), "not found"), (dict(seat=4), "not found"),
+            (dict(expert="架构", seat=2), "mutually exclusive"),
+            (dict(seat=True), "positive integer"),
+        ):
+            with self.subTest(selector=selector), self.assertRaisesRegex(ValueError, message):
+                dp.resolve_role("panel", p, caps, **selector)
+
     def test_environment_policy_path_applies_to_load_save_reset_and_resolve(self):
         override = self.policy_path.with_name("custom.json")
         with patch.dict(os.environ, {"SA_DISPATCH_POLICY_PATH": str(override)}):
@@ -284,7 +335,7 @@ class DispatchPolicyTests(DispatchFixture):
                                   for s in result["seats"]], [concurrent, *swarm_meta])
                 self.assertEqual([s["channel"] for s in result["seats"]], ["invoke_subagent"] + ["swarm"] * len(swarm_meta))
                 self.assertEqual(result["seats"][0]["fallbacks"][0]["channel"], "swarm")
-                self.assertEqual([s["order"] for s in result["seats"]], list(range(1, len(swarm_meta) + 2)))
+                self.assertEqual([s["order"] for s in result["seats"]], [1, 3, 4][:len(swarm_meta) + 1])
         panel["seats"] = []
         empty = dp.resolve_role("panel", p, caps, blind=True)
         self.assertEqual(empty["seats"], [])

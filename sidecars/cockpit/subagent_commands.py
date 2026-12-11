@@ -148,7 +148,10 @@ def parse_dispatch(args: dict) -> Dispatch | None:
     label, label_source = extract_cli_task_label_info(cmd, args, prog, raw_stem, cat_stem, prompt_text=prompt_text)
 
     resume_id: str | None = None
-    if m_res_agy:
+    if prog == "cli":
+        # A role command has no engine/model/session identity until its stream starts.
+        model_hint = effort_hint = ""
+    elif m_res_agy:
         resume_id = m_res_agy.group(1)
     elif m_res_codex:
         resume_id = m_res_codex.group(1)

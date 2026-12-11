@@ -47,9 +47,10 @@ def parse_acp(text: str) -> dict:
             value = next((obj[k] for k in keys if obj.get(k)), None)
             if isinstance(value, str) and value != 'acp':
                 meta[target] = value
-        sid = obj.get('conversation_id') or obj.get('session_id')
-        if isinstance(sid, str) and UUID.fullmatch(sid):
-            meta['id'] = sid
+        for sid in (obj.get('conversation_id'), obj.get('session_id')):
+            if isinstance(sid, str) and UUID.fullmatch(sid):
+                meta['id'] = sid
+                break
         if event in ('turn.completed', 'turn.failed'):
             meta['calls'] += 1
             meta['terminal'] = True

@@ -8,6 +8,7 @@ import os
 import shutil
 import threading
 from pathlib import Path
+from unicodedata import category
 
 import dispatch_models  # Adds the bundled runtime to sys.path.
 from cockpit_io import atomic_write_text, find_cli_bin
@@ -65,8 +66,9 @@ def _bool(value):
 def _revision(value):
     if type(value) is not int or value < 1:
         raise ValueError("revision must be a positive integer")
-def _validate_target(target, allow_enabled=False):
-    _fields(target, ("channel", "engine", "model", "effort"), ("enabled",) if allow_enabled else ())
+def _validate_target(target, allow_enabled=False, allow_expert=False):
+    optional = (("enabled",) if allow_enabled else ()) + (("expert",) if allow_expert else ())
+    _fields(target, ("channel", "engine", "model", "effort"), optional)
     channel, engine, model, effort = (target[key] for key in ("channel", "engine", "model", "effort"))
     if channel not in CHANNELS or engine not in ENGINES or effort not in EFFORTS or not valid_model(model):
         raise ValueError("invalid dispatch target")
@@ -76,6 +78,17 @@ def _validate_target(target, allow_enabled=False):
         raise ValueError("invalid invoke_subagent model")
     if "enabled" in target:
         _bool(target["enabled"])
+    copy = dict(target)
+    if "expert" in copy:
+        value = copy.pop("expert")
+        if not isinstance(value, str):
+            raise ValueError("panel expert must be a string")
+        if name := value.strip():
+            if len(name) > 40 or any(category(c) in ("Cc", "Zl", "Zp") for c in value):
+                raise ValueError("panel expert must be at most 40 characters with no controls or line breaks")
+            copy["expert"] = name
+    return copy
+
 def validate_policy(payload):
     """Validate a complete v1 policy and discard retired quota and Droid fallbacks."""
     switches = ("enabled", "external_enabled", "allow_swarm", "codex_fast")
@@ -96,9 +109,11 @@ def validate_policy(payload):
         targets = role[field] if field == "seats" else [role[field]]
         if not isinstance(targets, list):
             raise ValueError("panel seats must be a list")
-        for target in targets:
-            _validate_target(target, allow_enabled=field == "seats")
-        copies = [dict(target) for target in targets]
+        panel = field == "seats"
+        copies = [_validate_target(target, allow_enabled=panel, allow_expert=panel) for target in targets]
+        experts = [target["expert"] for target in copies if "expert" in target]
+        if len(experts) != len(set(experts)):
+            raise ValueError("duplicate panel expert name")
         roles[name] = {field: copies if field == "seats" else copies[0], "read_only": read_only}
     fallbacks = payload["fallbacks"]
     if not isinstance(fallbacks, dict):
@@ -108,9 +123,8 @@ def validate_policy(payload):
         engine, sep, model = key.partition(":") if isinstance(key, str) else ("", "", "")
         if not sep or engine not in ENGINES or not valid_model(model) or not isinstance(targets, list):
             raise ValueError("invalid fallback key or list")
-        for target in targets:
-            _validate_target(target, allow_enabled=True)
-        retained = [dict(target) for target in targets if target["engine"] != "droid"]
+        copies = [_validate_target(target, allow_enabled=True) for target in targets]
+        retained = [target for target in copies if target["engine"] != "droid"]
         if retained or not targets:
             active_fallbacks[key] = retained
     policy = dict(payload, roles=roles, fallbacks=active_fallbacks)
@@ -246,21 +260,42 @@ def _panel_seat_meta(seat, swarm_count, *, blind):
     else:
         seat.update(blind_isolated=False, blind_reason="shared_swarm_board")
 
+def _resolve_panel_seat(seat, order, policy, caps, state_path, *, read_only):
+    res = _resolve_target(seat, "panel", policy, caps, state_path, read_only=read_only)
+    res["order"] = order
+    if expert := seat.get("expert"):
+        res["expert"] = expert
+        for skipped in res["skipped"]:
+            skipped["expert"] = expert
+    return res
+
+def _find_panel_seat(seats, expert, order):
+    selector = f"expert {expert!r}" if expert is not None else f"seat {order}"
+    for i, seat in enumerate(seats, 1):
+        if (seat.get("expert") == expert if expert is not None else i == order):
+            if not seat.get("enabled", True):
+                raise ValueError(f"panel {selector} is disabled")
+            return i, seat
+    raise ValueError(f"panel {selector} not found")
+
 def _resolve_panel(config, policy, caps, count, state_path, *, read_only, blind):
-    enabled = [seat for seat in config["seats"] if seat.get("enabled", True)]
     seats, skipped = [], []
-    for i, seat in enumerate(enabled, 1):
-        res = _resolve_target(seat, "panel", policy, caps, state_path, read_only=read_only)
+    for i, seat in enumerate(config["seats"], 1):
+        if not seat.get("enabled", True):
+            continue
+        res = _resolve_panel_seat(seat, i, policy, caps, state_path, read_only=read_only)
         if count is None or res["reason"] in ("primary", "fallback"):
-            seats.append(dict(res, order=i))
+            seats.append(res)
             if len(seats) == count:
                 break
         else:
             why = res["skipped"][0]["reason"] if res["skipped"] else "unavailable"
             skipped.append(dict(order=i, channel=seat["channel"], engine=seat["engine"], model=seat["model"], reason=why))
+            if "expert" in res:
+                skipped[-1]["expert"] = res["expert"]
             if blind:
                 skipped[-1]["skipped"] = res["skipped"]
-    next_order = max((row["order"] for row in (*seats, *skipped)), default=0) + 1
+    next_order = len(config["seats"]) + 1
     for i in range(next_order, next_order + (count or 0) - len(seats)):
         tail = _builtin_tail("panel", read_only)
         seats.append(dict(tail, order=i, fallbacks=[], skipped=[]))
@@ -283,9 +318,19 @@ def _degraded_route(read_only, warning):
 def degraded_all(warning):
     return {role: _degraded_route(read_only, warning) for role, read_only in ROLE_READ_ONLY.items()}
 
-def resolve_role(role, policy=None, capabilities=None, *, policy_path=None, state_path=None, count=None, read_only=False, blind=True):
+def resolve_role(role, policy=None, capabilities=None, *, policy_path=None, state_path=None, count=None, read_only=False,
+                 blind=True, expert=None, seat=None):
     if role not in ROLE_READ_ONLY:
         raise ValueError("unknown dispatch role")
+    single_seat = expert is not None or seat is not None
+    if single_seat and role != "panel":
+        raise ValueError("--expert and --seat can only be used with --role panel")
+    if expert is not None and seat is not None:
+        raise ValueError("--expert and --seat are mutually exclusive")
+    if expert is not None and (not isinstance(expert, str) or not expert.strip()):
+        raise ValueError("panel expert name must not be empty")
+    if seat is not None and (type(seat) is not int or seat < 1):
+        raise ValueError("panel seat must be a positive integer")
     effective_ro = bool(ROLE_READ_ONLY[role] or read_only)
     if policy is None:
         if (loaded := load_policy(policy_path))["degraded"]:
@@ -298,6 +343,11 @@ def resolve_role(role, policy=None, capabilities=None, *, policy_path=None, stat
     caps = probe_capabilities() if capabilities is None else capabilities
     cfg = policy["roles"][role]
     if role == "panel":
+        if single_seat:
+            order, target = _find_panel_seat(cfg["seats"], expert.strip() if expert is not None else None, seat)
+            res = _resolve_panel_seat(target, order, policy, caps, state_path, read_only=effective_ro)
+            _panel_seat_meta(res, 1, blind=blind)
+            return res
         return _resolve_panel(cfg, policy, caps, count, state_path, read_only=effective_ro, blind=blind)
     return _resolve_target(cfg["primary"], role, policy, caps, state_path, read_only=effective_ro)
 

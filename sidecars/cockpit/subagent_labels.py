@@ -26,7 +26,8 @@ def dispatch_patterns(uuid_pat: str) -> tuple[re.Pattern[str], ...]:
 
 def dispatch_paths(match: re.Match[str], home: PurePath) -> tuple[str, str]:
     raw, wrapper = match.group(3, 4)
-    return raw.strip("\"'").replace("~", str(home)), PurePath(wrapper.strip("\"'")).name
+    prog = wrapper.strip("\"'")
+    return raw.strip("\"'").replace("~", str(home)), "cli" if prog == "--role" else PurePath(prog).name
 
 
 _HAN = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\U00020000-\U000323af]")
@@ -126,6 +127,17 @@ def _expand_prompt_var(cmd: str, name: str) -> str:
     return value
 
 
+def _role_prompt(args):
+    for arg in args:
+        if arg in ("--role", "--expert", "--seat", "--resume", "--resume-engine"):
+            next(args, "")
+        elif arg == "--":
+            return next(args, "")
+        elif arg != "--read-only":
+            return arg
+    return ""
+
+
 def _prompt_arg(cmd: str, prog: str = "") -> str:
     args = shlex.shlex(strip_heredocs(cmd), posix=True, punctuation_chars=True)
     args.whitespace_split = True
@@ -133,6 +145,10 @@ def _prompt_arg(cmd: str, prog: str = "") -> str:
     short_pending = False
     try:
         for arg in args:
+            if prog == "cli" and arg == "--role":
+                next(args, "")
+                prompt = _role_prompt(args)
+                break
             if short_pending:
                 short_pending = False
                 if not arg.startswith("-"):

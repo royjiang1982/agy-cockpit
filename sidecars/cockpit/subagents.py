@@ -208,11 +208,11 @@ def collect_subagents(
                 items.append(_make_sub_item(sub_id, agent, label, native_stub_status(st, db_path, _resolve_subagent_status), default_model, step_idx, step_ts))
         elif agent in ("codex", "pi", "droid", "grok"):
             items.append(_cli_session_item(st, default_model, step_idx, step_ts, is_parent_active))
-        elif agent == "claude":
+        elif agent in ("claude", "cli"):
             items.append(
                 _make_sub_item(
                     sub_id,
-                    "claude",
+                    agent,
                     label,
                     _resolve_subagent_status(st),
                     default_model,

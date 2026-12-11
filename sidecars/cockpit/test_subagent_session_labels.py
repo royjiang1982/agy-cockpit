@@ -12,11 +12,12 @@ import metric_session
 import subagents
 from metric_agy import analyze_agy_transcript_fallback, read_agy_db_prompt_title
 from metric_droid import read_droid
-from subagent_commands import parse_dispatch
+from subagent_commands import bind_dispatch, parse_dispatch
 from subagent_labels import (
     choose_session_label, extract_cli_task_label_info, extract_prompt_title_info, format_native_label,
     prompt_file_refs,
 )
+from subagent_session_index import SessionMatcher
 from test_orchestrator_recognition import _build_db, _field_bytes
 
 
@@ -102,6 +103,27 @@ class SubagentSessionLabelTests(unittest.TestCase):
         ):
             with self.subTest(command=command):
                 self.assertEqual(self.dispatch(command).agent, "codex")
+
+    def test_role_dispatch_is_visible_before_output_and_binds_pi_raw_init(self):
+        log = self.root / "tmp" / "review with spaces.jsonl"
+        dispatch = self.dispatch(
+            'sa-run.sh "tmp/review with spaces.jsonl" --role panel --expert "Code Review" --read-only '
+            '--resume old-id --resume-engine pi -- "## Title\n会审路由\n-m pretend"'
+        )
+        self.assertEqual((dispatch.agent, dispatch.raw_file, dispatch.label), ("cli", log, "会审路由"))
+        self.assertEqual((dispatch.model_hint, dispatch.resume_id), ("", None))
+        with patch.object(subagents, "discover_subagent_stubs", return_value=[
+            _stub("pending-1", dispatch.agent, dispatch.label, dispatch.label_source),
+        ]):
+            _, items = subagents.collect_subagents("parent")
+        self.assertEqual([(item["agent"], item["label"], item["status"]) for item in items],
+                         [("cli", "会审路由", "running")])
+        log.parent.mkdir()
+        sid = str(uuid4())
+        _write_jsonl(log, {"event": "init", "agent": "pi", "model": "route-model",
+                           "conversation_id": f"/tmp/session-{sid}.jsonl", "session_id": sid})
+        self.assertEqual(bind_dispatch(dispatch, "", "parent", 0, SessionMatcher())[0], sid)
+        self.assertEqual((dispatch.agent, dispatch.model_hint), ("pi", "route-model"))
 
     def test_cli_status_keeps_parent_markers_when_session_is_missing_or_unfinished(self):
         for agent, reader in (

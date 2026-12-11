@@ -1,10 +1,10 @@
 #!/bin/zsh
 # 命令行子代理包装：原始事件流写入 <raw.jsonl>，卡片显示可读进度，退出码取子代理的。
-# 用法：sa-run.sh <tmp/.../raw.jsonl> [--] <agy|codex|grok|pi|droid ...>
 set -o pipefail
 
 if (( $# < 2 )); then
   echo "Usage: sa-run.sh <tmp/<task>/<name>.jsonl> [--] <command> [args...]" >&2
+  echo "       sa-run.sh <tmp/<task>/<name>.jsonl> --role <role> [--expert <name> | --seat <n>] [--read-only] [--resume <sid> [--resume-engine <engine>]] [--] <prompt>" >&2
   exit 2
 fi
 
@@ -44,6 +44,48 @@ if [[ "$raw_abs" != /tmp/* && "$raw_abs" != */tmp/* ]]; then
 fi
 
 script_dir="${0:A:h}"
+if [[ "$1" == "--role" ]]; then
+  typeset -a resolve_args
+  resume_id= resume_engine=
+  while (( $# )); do
+    case "$1" in
+      --role|--expert|--seat|--resume|--resume-engine)
+        if (( $# < 2 )) || [[ -z "$2" ]]; then
+          echo "sa-run.sh error: $1 requires a value" >&2
+          exit 2
+        fi
+        case "$1" in
+          --resume) resume_id="$2" ;;
+          --resume-engine) resume_engine="$2" ;;
+          *) resolve_args+=("$1=$2") ;;
+        esac
+        shift 2
+        ;;
+      --read-only) resolve_args+=("$1"); shift ;;
+      --) shift; break ;;
+      -*)
+        echo "sa-run.sh error: unknown dispatch option '$1'" >&2
+        exit 2
+        ;;
+      *) break ;;
+    esac
+  done
+  if (( $# != 1 )); then
+    echo "sa-run.sh error: role dispatch requires one prompt argument" >&2
+    exit 2
+  fi
+  if [[ -n "$resume_engine" && -z "$resume_id" ]]; then
+    echo "sa-run.sh error: --resume-engine requires --resume" >&2
+    exit 2
+  fi
+  if [[ -n "${SA_DISPATCH_POLICY_PATH:-}" ]]; then
+    resolve_args+=(--policy-path "$SA_DISPATCH_POLICY_PATH")
+  fi
+  route=$(PATH="$script_dir:$PATH" python3 -B "$script_dir/../../skills/cockpit-dispatch/scripts/resolve.py" "${resolve_args[@]}") || exit $?
+  cli_argv=$(python3 -B "$script_dir/dispatch-launch.py" "$resume_id" "$resume_engine" <<< "$route") || exit $?
+  set -- "${(@0)cli_argv}" "--prompt=$1"
+fi
+
 if [[ "$1" != */* && -x "$script_dir/$1" ]]; then
   set -- "$script_dir/$1" "${@:2}"
 fi

@@ -85,6 +85,7 @@
   const modelsFor = ek => CATALOG[ek] || [];
   const findSpec = (ek, mod) => modelsFor(ek).find(s => s.re.test(String(mod || '').toLowerCase()));
   const effortOf = x => x.effort || (/(?:[-:])(low|medium|high|xhigh|max|ultra)$/i.exec(x.model || '')?.[1]?.toLowerCase() || '');
+  const cleanExpert = v => String(v ?? '').trim().slice(0, 40);
   const buildTarget = (ek, spec, effort, extra = {}) => {
     if (ek === 'native') return t('agy', spec.id, '', 'invoke_subagent', extra);
     const eff = spec.efforts.includes(effort)
@@ -106,6 +107,7 @@
     const ek = engKeyOf(target), em = ENG[ek] || { label: ek, brand: 'agy' };
     const spec = findSpec(ek, target.model) || { id: target.model, label: fmtTarget(target).short, efforts: target.effort ? E4 : [] };
     const curEffRaw = effortOf(target), card = el('div', { className: 'ds-card' });
+    const keep = () => { const ex = cleanExpert(target.expert); return ex ? { expert: ex } : {}; };
 
     const available = k => k === 'native' || k === 'swarm' || availableEngines.includes(k);
     const engKeys = PRIMARY_ENGINES.filter(e => available(e) || e === ek);
@@ -117,7 +119,7 @@
           dot(ENG[k]?.brand || 'agy'), ENG[k]?.label || k, miss ? el('span', { className: 'ds-chip-meta' }, '未装') : '');
         btn.addEventListener('click', () => {
           const list = modelsFor(k);
-          if (k !== ek && list.length) onChange(buildTarget(k, list[0], curEffRaw || 'high'));
+          if (k !== ek && list.length) onChange(buildTarget(k, list[0], curEffRaw || 'high', keep()));
         });
         return btn;
       }))));
@@ -126,7 +128,7 @@
     const mkChip = x => {
       const btn = el('button', { type: 'button', className: x.id === spec.id ? 'ds-chip is-on' : 'ds-chip' },
         dot(x.brand || em.brand), x.label);
-      btn.addEventListener('click', () => { if (x.id !== spec.id) onChange(buildTarget(ek, x, curEffRaw || 'high')); });
+      btn.addEventListener('click', () => { if (x.id !== spec.id) onChange(buildTarget(ek, x, curEffRaw || 'high', keep())); });
       return btn;
     };
     const groups = [...new Set(modItems.map(x => x.group).filter(Boolean))];
@@ -150,7 +152,7 @@
       card.append(el('div', { className: 'ds-block' }, el('div', { className: 'ds-block-lbl' }, '推理档位'),
         el('div', { className: 'ds-seg' }, ...efforts.map(e => {
           const btn = el('button', { type: 'button', className: e === curEff ? 'is-on' : '' }, EFF[e] || e);
-          btn.addEventListener('click', () => { if (e !== curEff) onChange(buildTarget(ek, spec, e)); });
+          btn.addEventListener('click', () => { if (e !== curEff) onChange(buildTarget(ek, spec, e, keep())); });
           return btn;
         }))));
     }
@@ -166,6 +168,6 @@
 
   window.__COCKPIT_DISPATCH_CATALOG__ = {
     SKIP_WHY, ROLES, DEFAULT_SEAT_POOL, el, dot, engKeyOf, findSpec,
-    fmtTarget, renderTargetEditor,
+    cleanExpert, fmtTarget, renderTargetEditor,
   };
 })();

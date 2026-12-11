@@ -46,11 +46,16 @@ def main(argv=None):
     parser.add_argument("--policy-path", type=Path)
     parser.add_argument("--state-path", type=Path)
     parser.add_argument("--count", type=int, help=f"panel seat count (1–{dispatch_policy.MAX_PANEL_COUNT})")
+    selector = parser.add_mutually_exclusive_group()
+    selector.add_argument("--expert", help="select a named panel seat")
+    selector.add_argument("--seat", type=int, help="select a panel seat by 1-based policy order")
     parser.add_argument("--read-only", action="store_true", help="require a read-only role route")
     isolation = parser.add_mutually_exclusive_group()
     isolation.add_argument("--blind", action="store_true", help="keep panel seats isolated (default; --role panel only)")
     isolation.add_argument("--no-blind", action="store_true", help="allow panel Swarm seats to share a board (--role panel only)")
     args = parser.parse_args(argv)
+    if (args.expert is not None or args.seat is not None) and args.role != "panel":
+        parser.error("--expert and --seat can only be used with --role panel")
     if args.read_only and args.role is None:
         parser.error("--read-only can only be used with --role")
     if args.blind and args.role != "panel":
@@ -67,8 +72,12 @@ def main(argv=None):
     elif args.all:
         result = dispatch_policy.resolve_all(policy_path=args.policy_path, state_path=args.state_path)
     else:
-        result = dispatch_policy.resolve_role(args.role, policy_path=args.policy_path, state_path=args.state_path,
-                                              count=args.count, read_only=args.read_only, blind=not args.no_blind)
+        try:
+            result = dispatch_policy.resolve_role(args.role, policy_path=args.policy_path, state_path=args.state_path,
+                                                  count=args.count, read_only=args.read_only, blind=not args.no_blind,
+                                                  expert=args.expert, seat=args.seat)
+        except ValueError as exc:
+            parser.error(str(exc))
     print(json.dumps(_attach_cli_templates(result), ensure_ascii=False, allow_nan=False, separators=(",", ":")))
     return 0
 

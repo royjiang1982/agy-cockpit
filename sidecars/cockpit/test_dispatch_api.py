@@ -483,3 +483,100 @@ const nodes = root => [root, ...root.children.filter(k => k instanceof Element).
             env=dict(os.environ, NODE_OPTIONS=""), capture_output=True, text=True, timeout=10,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_drawer_panel_seat_expert_editing_and_summary(self):
+        assets = Path(__file__).resolve().parent
+        policy = dispatch_policy.default_policy()
+        script = r"""
+const assert = require('node:assert/strict');
+const { join } = require('node:path');
+let policy = JSON.parse(process.argv[2]);
+const posts = [];
+class Element {
+  constructor(tag) { Object.assign(this, {tag, children: [], handlers: {}, dataset: {}}); }
+  setAttribute(key, value) { this[key] = value; }
+  append(...kids) { this.children.push(...kids); }
+  replaceChildren(...kids) { this.children = kids; }
+  addEventListener(key, listener) { this.handlers[key] = listener; }
+  get textContent() { return this.children.map(k => k.textContent ?? k).join(''); }
+  set textContent(value) { this.replaceChildren(value); }
+  click() { this.handlers.click({ stopPropagation() {} }); }
+  showModal() { this.open = true; }
+  focus() {}
+}
+const trigger = new Element('button'), body = new Element('body');
+global.document = { body, createElement: tag => new Element(tag), querySelector: () => null,
+  getElementById: id => id === 'dispatchSettingsBtn' ? trigger : null };
+global.location = { search: '', protocol: 'http:' };
+global.window = { location };
+global.setTimeout = () => 0;
+global.fetch = async (url, opts) => {
+  if (opts?.method === 'POST') {
+    const payload = JSON.parse(opts.body);
+    posts.push(payload);
+    policy = { ...payload, revision: policy.revision + 1 };
+  }
+  return { ok: true, json: async () => ({ policy, capabilities: { available_engines: ['agy', 'codex'] } }) };
+};
+for (const file of ['dispatch_drawer.catalog.js', 'dispatch_drawer.js']) require(join(process.argv[1], file));
+const drain = () => new Promise(resolve => setImmediate(resolve));
+const nodes = root => [root, ...root.children.filter(k => k instanceof Element).flatMap(nodes)];
+const click = (text, prefix = false) => {
+  const m = nodes(body).find(k => k.tag === 'button' && (prefix ? k.textContent.startsWith(text) : k.textContent === text));
+  assert.ok(m, `missing button: ${text}`);
+  m.click();
+};
+const expertInput = () => nodes(body).find(k => k.tag === 'input' && k.type === 'text');
+(async () => {
+  trigger.click(); await drain();
+  click('多方会审', true);
+  assert.ok(nodes(body).some(k => k.className === 'ds-seat-main' && k.textContent === 'AGY 内置Pro'));
+  click('+ 添加席位');
+  let input = expertInput();
+  assert.ok(input && input.maxlength === '40' && input.value === '');
+  input.value = '  安全审计专家  ';
+  input.handlers.input();
+  assert.equal(expertInput(), input);
+  click('AGY ACP'); click('Opus'); click('Max');
+  assert.equal(expertInput().value, '安全审计专家');
+  click('保存'); await drain();
+  assert.deepEqual(posts.at(-1).roles.panel.seats.at(-1),
+    { channel: 'cli', engine: 'agy', model: 'opus', effort: 'max', enabled: true, expert: '安全审计专家' });
+  assert.deepEqual(Object.keys(posts.at(-1).roles.panel.seats[0]).sort(), ['channel', 'effort', 'enabled', 'engine', 'model']);
+  const labeledRow = nodes(body).find(k => k.className === 'ds-seat-main' && k.textContent.includes('安全审计专家') && k.textContent.includes('Opus · Max'));
+  assert.ok(labeledRow);
+  labeledRow.click();
+  input = expertInput();
+  assert.equal(input.value, '安全审计专家');
+  click('Codex'); await drain();
+  assert.deepEqual(posts.at(-1).roles.panel.seats.at(-1),
+    { channel: 'cli', engine: 'codex', model: 'sol', effort: 'max', enabled: true, expert: '安全审计专家' });
+  input = expertInput();
+  const longName = 'A'.repeat(45);
+  input.value = longName;
+  input.handlers.input();
+  assert.equal(expertInput(), input);
+  input.handlers.change(); await drain();
+  assert.equal(posts.at(-1).roles.panel.seats.at(-1).expert, 'A'.repeat(40));
+  assert.equal(input.value, 'A'.repeat(40));
+  input.value = '   ';
+  input.handlers.input();
+  input.handlers.change(); await drain();
+  assert.equal('expert' in posts.at(-1).roles.panel.seats.at(-1), false);
+  assert.deepEqual(Object.keys(posts.at(-1).roles.panel.seats.at(-1)).sort(), ['channel', 'effort', 'enabled', 'engine', 'model']);
+  click('✕');
+  assert.ok(nodes(body).some(k => k.className === 'ds-seat-main' && k.textContent === 'CodexSol · Max'));
+  click('CodexSol · Max');
+  input = expertInput();
+  input.value = '架构评审';
+  input.handlers.input();
+  click('✕'); await drain();
+  assert.equal(posts.at(-1).roles.panel.seats.at(-1).expert, '架构评审');
+  assert.ok(nodes(body).some(k => k.className === 'ds-seat-main' && k.textContent.includes('架构评审') && k.textContent.includes('Sol · Max')));
+})().catch(err => { console.error(err); process.exitCode = 1; });
+"""
+        result = subprocess.run(
+            ["node", "-e", script, str(assets), json.dumps(policy)], cwd=self.root,
+            env=dict(os.environ, NODE_OPTIONS=""), capture_output=True, text=True, timeout=10,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)

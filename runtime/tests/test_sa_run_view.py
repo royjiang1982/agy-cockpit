@@ -9,6 +9,8 @@ import subprocess
 import sys
 import tempfile
 
+from _runtime_fixture import isolated_env
+
 WRAPPER = Path(__file__).resolve().parents[1] / "bin" / "sa-run.sh"
 
 
@@ -298,10 +300,90 @@ def test_error_control_budget(run):
             assert lines[-1] == f"完整报告：{run.report}" and run.report.read_bytes() == b"B" * size
 
 
+def test_role_dispatch_and_resume(run):
+    runtime = run.root / "plugin" / "runtime"
+    bin_dir = runtime / "bin"
+    bin_dir.mkdir(parents=True)
+    (runtime.parent / "skills").symlink_to(WRAPPER.parents[2] / "skills", target_is_directory=True)
+    (runtime / "agent_runtime").symlink_to(WRAPPER.parents[1] / "agent_runtime", target_is_directory=True)
+    for name in (WRAPPER.name, "dispatch-launch.py", "sa-view.jq"):
+        shutil.copy2(WRAPPER.with_name(name), bin_dir)
+    for engine in ("codex", "pi"):
+        cli = bin_dir / engine
+        cli.write_text("#!/bin/sh\nexit 99\n")
+        cli.chmod(0o700)
+        wrapper = bin_dir / f"sa-{engine}"
+        wrapper.write_text(f"#!{sys.executable}\n"
+                           "import json, os, sys\n"
+                           "assert not os.environ.get('SA_SUBAGENT')\n"
+                           "print(json.dumps(dict(argv=sys.argv[1:])))\n")
+        wrapper.chmod(0o700)
+    policy = run.root / "custom policy.json"
+    env = isolated_env(run.root, {"SA_DISPATCH_POLICY_PATH": str(policy)})
+    codex = dict(engine="codex", model="fixture-codex", effort="low", channel="cli")
+    pi = dict(engine="pi", model="fixture-pi", effort="high", channel="cli")
+    native = dict(engine="agy", model="flash", effort="", channel="invoke_subagent")
+    config = dict(schema_version=1, revision=1, enabled=True, external_enabled=True, codex_fast=True,
+                  allow_swarm=True, fallbacks={}, roles={
+                      role: dict(primary=native) for role in ("scout", "standard", "deep", "expert")
+                  })
+    config["roles"]["panel"] = {"seats": [dict(codex, enabled=False), dict(pi, expert="Code Review")]}
+    config["roles"]["deep"]["primary"] = codex
+    config["roles"]["expert"]["primary"] = dict(native, channel="swarm")
+    policy.write_text(json.dumps(config))
+
+    def call(*args):
+        return subprocess.run([str(bin_dir / WRAPPER.name), str(run.raw), "--role", *args],
+                              cwd=run.root, env=env, capture_output=True, text=True, timeout=10)
+
+    def argv(*args):
+        completed = call(*args)
+        assert completed.returncode == 0 and not completed.stderr, completed.stderr
+        return json.loads(run.raw.read_text())["argv"]
+
+    assert argv("deep", "--read-only", "--", "--literal\n任务") == [
+        "-m", "fixture-codex", "--effort", "low", "--prompt=--literal\n任务",
+    ]
+    assert argv("deep", "--resume", "original", "--resume-engine", "codex", "review")[-3:] == [
+        "resume", "original", "--prompt=review",
+    ]
+    for selector in (("--expert", "Code Review"), ("--seat", "2")):
+        assert argv("panel", *selector, "--resume", "/tmp/pi session.jsonl", "review") == [
+            "-m", "fixture-pi", "--thinking", "high", "--session", "/tmp/pi session.jsonl", "--prompt=review",
+        ]
+    rejected = call("deep", "--resume", "/tmp/pi session.jsonl", "review")
+    assert rejected.returncode and "cannot resume pi on codex; start a new session" in rejected.stderr, rejected
+    ledger = Path(env["SA_SESSIONS_LEDGER_DIR"])
+    ledger.mkdir(exist_ok=True)
+    (ledger / "original.json").write_text(json.dumps(dict(session_id="original", agent="codex")))
+    config["roles"]["deep"]["primary"] = pi  # Same role now resolves to a different engine.
+    policy.write_text(json.dumps(config))
+    old_raw = run.raw.read_bytes()
+    for args, message in (
+        (("panel",), "select one panel seat"), (("panel", "--seat", "1"), "disabled"),
+        (("standard",), "invoke_subagent"), (("expert",), "swarm"),
+        (("deep", "--resume", "original"), "cannot resume codex on pi; start a new session"),
+        (("deep", "--resume", "unknown", "--resume-engine", "codex"), "start a new session"),
+        (("panel", "--seat", "2", "--resume-engine", "pi"), "requires --resume"),
+    ):
+        completed = call(*args, "review")
+        assert completed.returncode and message in completed.stderr and not completed.stdout, completed
+        assert run.raw.read_bytes() == old_raw
+    assert argv("deep", "new session")[1] == "fixture-pi"
+    before = run.raw.read_bytes()
+    for content, message in ((json.dumps(dict(config, enabled=False)), "policy is disabled"),
+                             ("not-json", "policy is degraded")):
+        policy.write_text(content)
+        completed = call("deep", "review")
+        assert completed.returncode and message in completed.stderr, completed
+        assert run.raw.read_bytes() == before
+
+
 if __name__ == "__main__":
     for case in (test_compact_view, test_tool_budget, test_long_report_and_cleanup, test_truncated_pi_session_is_marked,
                  test_codex_fallback_and_claude_result, test_report_path_protection,
-                 test_malformed_and_broken_view_drain, test_final_body_selection, test_error_control_budget):
+                 test_malformed_and_broken_view_drain, test_final_body_selection, test_error_control_budget,
+                 test_role_dispatch_and_resume):
         with tempfile.TemporaryDirectory(prefix="cockpit-view-test-") as root:
             case(Run(root))
         print(f"PASS: {case.__name__}")

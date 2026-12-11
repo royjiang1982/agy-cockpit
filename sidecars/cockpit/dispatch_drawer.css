@@ -110,6 +110,15 @@
 /* Detail editor blocks */
 .ds-block { padding: 8px 10px 9px; display: flex; flex-direction: column; gap: 6px; }
 .ds-block-lbl { font-size: 9.5px; font-weight: 600; color: var(--dim); }
+.ds-input {
+  width: 100%; height: 26px; padding: 0 8px;
+  border: 1px solid var(--border); border-radius: 6px;
+  background: var(--track-bg); color: var(--text);
+  font-family: inherit; font-size: 10.5px; font-weight: 500; line-height: 1;
+  transition: border-color .12s;
+}
+.ds-input::placeholder { color: var(--dim); font-weight: 400; }
+.ds-input:focus { border-color: var(--badge-border); }
 .ds-mod-grp { display: flex; flex-direction: column; gap: 4px; }
 .ds-mod-grp + .ds-mod-grp { margin-top: 3px; }
 .ds-mod-sub { font-size: 9px; font-weight: 600; color: var(--dim); opacity: .82; }
@@ -149,6 +158,9 @@
   font-size: 10.5px; font-weight: 500; line-height: 1.2; text-align: left; cursor: pointer;
 }
 .ds-seat-main:hover { background: var(--pill-bg); }
+.ds-seat-sum { display: flex; align-items: center; gap: 4px; min-width: 0; overflow: hidden; }
+.ds-seat-exp { font-size: 10.5px; font-weight: 600; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.ds-seat-sum .ds-val-txt { flex-shrink: 0; }
 .ds-seat-acts { display: inline-flex; align-items: center; gap: 2px; flex-shrink: 0; }
 .ds-icon-btn {
   width: 21px; height: 21px; display: inline-flex; align-items: center; justify-content: center;

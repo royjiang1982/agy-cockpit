@@ -13,7 +13,7 @@ description: >-
 
 ## 隔离与执行
 - 路径不相交可同工作区并发（任务书各自限定允许文件与定点测试）；路径重叠或重型构建改用 `workspace:"share"` 或 `<repo>/tmp/` 临时 `worktree` 隔离，合回后再销毁。
-- CLI 统一走 `~/.gemini/config/plugins/agy-cockpit/runtime/bin/sa-run.sh tmp/<任务或scout>/<名>.jsonl`，其后直接用 `resolve.py` 的 `cli_args` 加任务书；续接在任务书前加 `resume_flag` 与会话 ID，换新日志名；禁 `agy -p` 派单。
+- 路由为 `channel:"cli"` 时用插件 `runtime/bin/` 下的 `sa-run.sh tmp/<任务或scout>/<名>.jsonl --role <role> [--read-only] [--expert <名> | --seat <序号>] "<任务书>"`，禁手写引擎和模型。序号含停用席；续接加 `--resume <id>` 并换日志名，可用 `--resume-engine <引擎>` 核对；切引擎须新开会话。
 - 异步派单后切后台，先向用户简述分工；兜底：轻侦察 120s / 慢轨与内置 300s（`TimerCondition:"any"`）。优先读 stdout 或 `完整报告：<path>.md`，禁盲读 `.jsonl`（Pi 会话行带 `…` 截断时仅查头部 `init.session_file`）。
 - `invoke_subagent` 优先 `define_subagent(EnableWriteTools=True, EnableSubagentTools=False)` 禁孙代理，续接用 `send_message`。
 - `resolve.py` 返回 `channel:"swarm"` 即授权主代理调用 Swarm：先 `models` 核实精确 ID，用完即 `kill`，盲审及互不相关任务均须串行回收防共享板串扰。
