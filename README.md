@@ -7,7 +7,7 @@
 
 **English** | [简体中文](./README.zh-CN.md)
 
-**AGY Cockpit** is a real-time observability cockpit and multi-engine subagent orchestration plugin for **Google Antigravity**. Monitor context window usage, prompt cache hit rate, TPS/TTFT, token spend, and model quotas in the side pane — and centrally manage multi-engine subagent routing, resident execution, and safety guard hooks.
+**AGY Cockpit** is a real-time observability cockpit and multi-engine subagent orchestration plugin for **Google Antigravity**. Monitor context window usage, prompt cache hit rate, TPS/TTFT, token spend, and model quotas in the side pane — and centrally manage multi-engine subagent routing and resident execution.
 
 ## Preview
 
@@ -36,18 +36,16 @@
   - `expert` (on-demand deep troubleshooting & external review, invoked only when explicitly requested by the user)
   - `panel` (read-only multi-seat review, **blind-isolated by default**: single Swarm seat runs independently, multiple Swarm seats serialize via `add → kill` for zero cross-seat leakage; pass `--no-blind` for shared-board discussion)
 - **Self-Contained Resident Runtime**: Bundles `sa-subagentd` (Unix socket daemon) and engine wrappers (`sa-codex`, `sa-droid`, `sa-grok`, `sa-pi`, plus `sa-agy` when **AGY ACP** is explicitly selected) along with `sa-run.sh` for persistent connection reuse and multi-turn session resume.
-- **Native PreToolUse Safety Guard**: Automatically registers `hooks.json` (`sa-guard.sh agy`) to block recursive subagent spawning and high-risk shell/git commands inside subagent sessions, with a zero-Python fast path when no active subagent markers or live Swarm workers exist.
 
 ## Repository Layout
 
 ```text
 agy-cockpit/
 ├── plugin.json                 # Antigravity plugin manifest
-├── hooks.json                  # Native PreToolUse safety guard hook
 ├── install.sh                  # One-way installer with syntax & hash verification
 ├── rules/AGENTS.md             # Minimal always-on dispatch trigger rule
 ├── skills/cockpit-dispatch/    # 5-role dispatch skill + local policy resolver
-├── runtime/                    # Self-contained resident daemon, wrappers, runner & sa-guard
+├── runtime/                    # Self-contained resident daemon, wrappers & runner
 └── sidecars/cockpit/           # Sidecar HTTP server, UI & unit tests
 ```
 
@@ -60,9 +58,6 @@ agy-cockpit/
 # Run Sidecar and all offline runtime suites
 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s sidecars/cockpit -p "test_*.py"
 PYTHONDONTWRITEBYTECODE=1 python3 -B runtime/tests/run_all.py
-
-# Run only the safety guard
-PYTHONDONTWRITEBYTECODE=1 python3 -B runtime/tests/test-sa-guard.py
 ```
 
 After installation, reload Antigravity and open the **AGY Cockpit** panel from the sidebar (or click the **Settings** button inside the Subagents section to toggle orchestration takeover and customize per-role routes).
@@ -71,4 +66,3 @@ After installation, reload Antigravity and open the **AGY Cockpit** panel from t
 
 - The bundled `sa-subagentd` uses `/tmp/dev-subagentd-$UID/daemon.sock` by default. Run `sa-subagentd status|restart|stop` from the installed plugin's `runtime/bin/`.
 - For policy debugging, pass `resolve.py --policy-path <path>` and set `SA_DISPATCH_POLICY_PATH=<path>` for the runtime wrappers so they use that same policy. `sa-codex` reads `codex_fast` from the policy; override it per run with `--fast` or `--no-fast`.
-- To enable the guard outside Antigravity, configure the host's PreToolUse hook in `~/.codex/hooks.json` or `~/.grok/config.toml` to invoke `~/.gemini/config/plugins/agy-cockpit/runtime/guard/sa-guard.sh` with the corresponding argument (`codex` or `grok`).

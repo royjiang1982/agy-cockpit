@@ -164,8 +164,6 @@ class ArchitectureContracts(unittest.TestCase):
     def test_no_hardcoded_policy_filename_outside_contract(self):
         production = _production_python() | _production_python(REPO / "runtime") | _production_python(REPO / "skills")
         contract = REPO / "runtime/agent_runtime/policy_contract.py"
-        # Allow only the existing guard entry, which protects the canonical path rather than locating the policy.
-        protected_path = (REPO / "runtime/guard/sa-guard-paths.py", policy_contract._DEFAULT_PATH)
         issues = []
         for path in sorted(production - {contract}):
             tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
@@ -173,9 +171,6 @@ class ArchitectureContracts(unittest.TestCase):
                 if not isinstance(node, ast.Constant) or not isinstance(node.value, str):
                     continue
                 if "dispatch-policy.json" not in node.value:
-                    continue
-                if (path, node.value) == protected_path:
-                    protected_path = None
                     continue
                 issues.append(f"{path.relative_to(REPO)}:{node.lineno}")
         self.assertEqual(issues, [], "Reuse the shared policy contract:\n" + "\n".join(issues))

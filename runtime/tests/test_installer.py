@@ -24,11 +24,9 @@ class InstallTests(unittest.TestCase):
         source.mkdir(parents=True)
         shutil.copy2(REPO / "install.sh", source)
         self.write(source / "plugin.json", '{"name": "agy-cockpit"}')
-        self.write(source / "hooks.json", "{}")
         self.write(source / "rules/AGENTS.md", "rules")
         self.write(source / "sidecars/cockpit/server.py", "pass\n")
         self.write(source / "runtime/bin/sa-agy", "#!/usr/bin/env python3\npass\n")
-        self.write(source / "runtime/guard/sa-guard.sh", "#!/bin/sh\n:\n")
         self.write(source / "runtime/tests/sentinel.py", "# keep source tests\n")
         return source
 
@@ -64,8 +62,10 @@ class InstallTests(unittest.TestCase):
             outside = self.write(root / "outside/keep", "untouched")
             data = self.write(home / ".gemini/antigravity/sidecar_data/keep", "untouched")
             for idx, (rel, destination) in enumerate((
+                ("hooks.json", outside),
                 ("rules", outside.parent),
                 ("runtime/bin", data.parent),
+                ("runtime/guard", data.parent),
                 ("skills/cockpit-dispatch/scripts/dangling", root / "absent"),
                 ("sidecars/cockpit/nested/in-target", None),
             )):
@@ -140,12 +140,10 @@ class InstallTests(unittest.TestCase):
                     self.assertIn("源树受管父目录不能是符号链接", result.stderr)
                     self.assertFalse(target.exists())
 
-    def test_rejects_invalid_python_entrypoints_json_and_shell_before_writes(self):
+    def test_rejects_invalid_python_entrypoints_and_json_before_writes(self):
         invalid = (
             ("runtime/bin/sa-agy", "#!/usr/bin/env python3\ndef broken(\n"),
             ("plugin.json", "{"),
-            ("hooks.json", "{"),
-            ("runtime/guard/sa-guard.sh", "#!/bin/sh\nif true; then\n"),
         )
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -160,20 +158,41 @@ class InstallTests(unittest.TestCase):
                     self.assertIn(Path(rel).name, result.stderr)
                     self.assertFalse(target.exists())
 
-    def test_upgrades_real_source_without_leaving_legacy_tests_installed(self):
+    def test_rejects_directory_at_legacy_hook_path_before_writes(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
+            source = self.make_source(root / "source")
             target = root / "target"
+            manifest = self.write(target / "plugin.json", '{"name": "agy-cockpit", "old": true}')
+            keep = self.write(target / "hooks.json/keep", "untouched")
+            result = self.install(source, target, root / "home")
+            self.assertNotEqual(result.returncode, 0, result.stdout)
+            self.assertIn("遗留钩子路径不是普通文件", result.stderr)
+            self.assertTrue(json.loads(manifest.read_text(encoding="utf-8"))["old"])
+            self.assertEqual(keep.read_text(encoding="utf-8"), "untouched")
+
+    def test_upgrades_real_source_without_leaving_legacy_files_installed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            target, home = root / "target", root / "home"
             self.write(target / "plugin.json", '{"name": "agy-cockpit"}')
+            hooks = self.write(target / "hooks.json", "{}")
+            guard = target / "runtime/guard"
+            self.write(guard / "old.sh", "# stale installed script\n")
+            self.write(guard / "__pycache__/old.pyc", "stale cache")
+            data = self.write(home / ".gemini/antigravity/sidecar_data/keep", "untouched")
             cockpit = target / "sidecars/cockpit"
             self.write(cockpit / "test_dispatch_api.py", "# stale installed test\n")
             self.write(cockpit / "_cost_test_fixture.py", "# stale installed fixture\n")
             self.write(target / "runtime/tests/sentinel.py", "# stale installed test\n")
-            result = self.install(REPO, target, root / "home")
+            result = self.install(REPO, target, home)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn("manifest verified", result.stdout)
             self.assertEqual((target / "plugin.json").read_bytes(), (REPO / "plugin.json").read_bytes())
             self.assertTrue(os.access(target / "runtime/bin/sa-agy", os.X_OK))
+            self.assertFalse(hooks.exists())
+            self.assertFalse(guard.exists())
+            self.assertEqual(data.read_text(encoding="utf-8"), "untouched")
             self.assertEqual(list(cockpit.glob("test_*.py")), [])
             self.assertFalse((cockpit / "_cost_test_fixture.py").exists())
             self.assertFalse((target / "runtime/tests").exists())

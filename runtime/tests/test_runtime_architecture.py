@@ -100,7 +100,7 @@ class RuntimeArchitectureTests(unittest.TestCase):
         self.assertFalse(violations, "\n".join(violations))
 
     def test_runtime_leaf_size_budgets(self):
-        files = [path for folder in (PACKAGE, "bin", "guard") for path in (RUNTIME / folder).rglob("*")
+        files = [path for folder in (PACKAGE, "bin") for path in (RUNTIME / folder).rglob("*")
                  if path.is_file() and "__pycache__" not in path.relative_to(RUNTIME).parts]
         for path in sorted([*files, Path(__file__), Path(__file__).with_name("run_all.py")]):
             limit = 120 if path == Path(__file__) else CAPS.get(path.stem, 400)

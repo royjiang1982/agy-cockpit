@@ -122,8 +122,9 @@ for parent_rel in ("skills", "sidecars"):
     source_parent = src_real / parent_rel
     if source_parent.is_symlink():
         raise SystemExit(f"拒绝安装：源树受管父目录不能是符号链接 ({source_parent})")
-managed = ("plugin.json", "README.md", "hooks.json", "assets", "rules", "skills/cockpit-dispatch", "sidecars/cockpit", "runtime")
-paths = [resolved / rel for rel in managed]
+managed = ("plugin.json", "README.md", "assets", "rules", "skills/cockpit-dispatch", "sidecars/cockpit", "runtime")
+legacy_hooks = resolved / "hooks.json"
+paths = [resolved / rel for rel in managed] + [legacy_hooks]
 while paths:
     path = paths.pop()
     if path.is_symlink():
@@ -131,6 +132,8 @@ while paths:
     real = path.resolve(strict=False)
     if resolved not in real.parents or _overlaps(real, sidecar_data):
         raise SystemExit(f"拒绝安装：受管路径越界或命中 sidecar_data ({path})")
+    if path == legacy_hooks and path.exists() and not path.is_file():
+        raise SystemExit(f"拒绝安装：遗留钩子路径不是普通文件 ({path})")
     if path.is_dir():
         paths.extend(path.iterdir())
 src_paths = [src_real / rel for rel in managed]
@@ -159,7 +162,7 @@ print(resolved)
 PY
 )"
 
-echo "==> [2/4] 预检 Python、JSON 和 Shell 语法..."
+echo "==> [2/4] 预检 Python 和 JSON 语法..."
 python3 - "${SCRIPT_DIR}" "${EXCLUDED_NAMES}" <<'PY'
 import json, sys
 from fnmatch import fnmatchcase
@@ -183,13 +186,11 @@ for path in sorted((root / "runtime/bin").glob("sa-*")):
 for path in targets:
     compile(path.read_bytes(), str(path), "exec")
 print(f"    py_compile OK ({len(targets)} files)")
-for name in ("plugin.json", "hooks.json"):
-    try:
-        json.loads((root / name).read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:
-        raise SystemExit(f"JSON 预检失败：{name} ({exc})")
+try:
+    json.loads((root / "plugin.json").read_text(encoding="utf-8"))
+except (OSError, ValueError) as exc:
+    raise SystemExit(f"JSON 预检失败：plugin.json ({exc})")
 PY
-sh -n "${SCRIPT_DIR}/runtime/guard/sa-guard.sh"
 
 echo "==> [3/4] 仅同步受管插件清单至 ${TARGET_REAL}（不删除外部文件，不触碰 sidecar_data）..."
 mkdir -p "${TARGET_REAL}"
@@ -197,7 +198,7 @@ mkdir -p "${TARGET_REAL}"
 stage_dir="$(mktemp -d "${TARGET_REAL}/.stage.XXXXXX")"
 trap 'rm -rf "${stage_dir}"' EXIT
 
-for file_item in "plugin.json" "README.md" "hooks.json"; do
+for file_item in "plugin.json" "README.md"; do
   if [ -f "${SCRIPT_DIR}/${file_item}" ]; then
     cp -f "${SCRIPT_DIR}/${file_item}" "${stage_dir}/${file_item}"
     mv -f "${stage_dir}/${file_item}" "${TARGET_REAL}/${file_item}"
@@ -221,11 +222,15 @@ EOF
   fi
 done
 
+# Remove retired paths checked above, including guard caches preserved by rsync.
+rm -f -- "${TARGET_REAL}/hooks.json"
+rm -rf -- "${TARGET_REAL}/runtime/guard"
+
 chmod +x "${TARGET_REAL}/sidecars/cockpit/server.py"
 if [ -f "${TARGET_REAL}/skills/cockpit-dispatch/scripts/resolve.py" ]; then
   chmod +x "${TARGET_REAL}/skills/cockpit-dispatch/scripts/resolve.py"
 fi
-for exe in "${TARGET_REAL}/runtime/bin/"sa-* "${TARGET_REAL}/runtime/guard/sa-guard.sh" "${TARGET_REAL}/runtime/guard/sa-guard-hook.py"; do
+for exe in "${TARGET_REAL}/runtime/bin/"sa-*; do
   [ -f "${exe}" ] && chmod +x "${exe}"
 done
 
@@ -238,7 +243,7 @@ from pathlib import Path
 src_root, dst_root = Path(sys.argv[1]), Path(sys.argv[2])
 excluded = sys.argv[3].splitlines()
 checked = 0
-for rel in ("plugin.json", "README.md", "hooks.json", "assets", "rules", "skills/cockpit-dispatch", "sidecars/cockpit", "runtime"):
+for rel in ("plugin.json", "README.md", "assets", "rules", "skills/cockpit-dispatch", "sidecars/cockpit", "runtime"):
     src = src_root / rel
     if not src.exists():
         continue

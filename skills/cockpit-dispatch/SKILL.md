@@ -20,8 +20,8 @@ description: >-
 
 ## 任务书结构与安全须知
 - 开头标「被派出子代理任务书」或「被派出子代理 · 纯只读」，含 `## Title`（≤10 字）、`## Goal`、`## Anchors`、`## Skip`、`## Scope / DoD`，禁内联大段代码或日志。
-- 无运行时 guard 的通道（`invoke_subagent`、`droid`/`pi`/`swarm`、未挂钩子 CLI）须在任务书明写：`SA_SUBAGENT=1`，禁派生、禁 Git 写、禁部署与读 `.env`/凭据；只读明禁写/改/删文件；可写仅最小实现、首错原会话自修 ≤1 次。
+- 所有通道均须在任务书明写：`SA_SUBAGENT=1`，禁派生、禁 Git 写、禁部署与读 `.env`/凭据；只读明禁写/改/删文件；可写仅最小实现、首错原会话自修 ≤1 次。
 
 ## 验收与熔断
 - 主代理留 `git status` 基线并亲自做需求终审与工程/反膨胀核验；越界仅撤回本任务越界改动；连续两轮失败停下诊断。
-- 知情复验另标不冒充盲审；运维与外挂守卫见 [README](../../README.md#runtime-operations)。
+- 知情复验另标不冒充盲审；运维见 [README](../../README.md#runtime-operations)。

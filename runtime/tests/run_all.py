@@ -10,7 +10,6 @@ from _runtime_fixture import isolated_env
 
 SUITES = (
     "test_runtime_architecture.py",
-    "test-sa-guard.py",
     "verify_dispatch_policy.py",
     "test_installer.py",
     "verify_agent_runtime.py",
@@ -21,8 +20,7 @@ SUITES = (
 def main():
     tests = Path(__file__).resolve().parent
     # A subprocess per suite isolates environment, mocks and module-level caches.
-    flags = {flag: os.environ[flag] for flag in ("SA_TEST_LIVE_CLI", "SA_GUARD_TEST_SUBPROCESS_ALL")
-             if flag in os.environ}
+    flags = {"SA_TEST_LIVE_CLI": os.environ["SA_TEST_LIVE_CLI"]} if "SA_TEST_LIVE_CLI" in os.environ else {}
     for suite in SUITES:
         print(f"\n=== {suite} ===", flush=True)
         with tempfile.TemporaryDirectory(prefix="cockpit-test-home-") as home:
